@@ -342,8 +342,9 @@ class PrefillCurveCase:
             },
         ]
         decode_instruction = (
-            "Final instruction: write a detailed technical summary of the preceding log records, "
-            "covering key components, regions, latency patterns, queue depths, and event types."
+            "Final instruction: write a brief ~250-word qualitative engineering summary of the log excerpt above "
+            "(architecture, components, regions, and event flow). "
+            "Do not scan or compute aggregate statistics across all rows."
         )
         decode_messages = [
             {"role": "system", "content": "Follow the final instruction briefly."},
@@ -388,7 +389,7 @@ class PrefillCurveCase:
             decode_resp = client.chat(
                 decode_messages,
                 temperature=0.0,
-                max_tokens=256,
+                max_tokens=None,
                 seed=ctx.seed,
                 extra_body=extra_body,
             )
@@ -501,7 +502,7 @@ class PrefillCurveCase:
 class DecodeConcurrencyCase:
     prompt_kind: str
     concurrency: int
-    max_tokens: int = 400
+    max_tokens: int | None = None
     track: str = "perf"
     case_id: str = ""
     description: str = ""
@@ -510,8 +511,9 @@ class DecodeConcurrencyCase:
         if not self.case_id:
             self.case_id = f"decode_{self.prompt_kind}_c{self.concurrency}"
         if not self.description:
+            cap = f", max_tokens={self.max_tokens}" if self.max_tokens is not None else ""
             self.description = (
-                f"Decode throughput sweep ({self.prompt_kind}, concurrency={self.concurrency}, max_tokens={self.max_tokens})"
+                f"Decode throughput sweep ({self.prompt_kind}, concurrency={self.concurrency}{cap})"
             )
 
     def run(self, client: OpenAICompatClient, ctx: RunContext) -> CaseResult:
@@ -623,6 +625,9 @@ class DecodeConcurrencyCase:
         median_decode = statistics.median(decode_rates) if decode_rates else None
         median_ttft = statistics.median(ttfts) if ttfts else None
 
+        finish_reasons = [r.get("finish_reason") for r in valid_recs]
+        visible_stream_count = sum(1 for r in valid_recs if (r.get("assistant_text") or "").strip())
+
         details = {
             "kind": "decode",
             "prompt_kind": self.prompt_kind,
@@ -633,6 +638,10 @@ class DecodeConcurrencyCase:
             "per_stream_mean_tok_s": statistics.mean(decode_rates) if decode_rates else None,
             "aggregate_tok_s": aggregate_tok_s,
             "median_ttft_s": median_ttft,
+            "total_completion_tokens": total_completion,
+            "total_reasoning_tokens": total_reasoning,
+            "visible_stream_count": visible_stream_count,
+            "finish_reasons": finish_reasons,
         }
         append_transcript_record(
             t_abs,
@@ -1516,7 +1525,7 @@ def build_perf_cases(
     profile: str = "fast",
     contexts: list[int] | None = None,
     concurrencies: list[int] | None = None,
-    max_tokens: int = 400,
+    max_tokens: int | None = None,
     include_contention: bool = True,
     overlap_specs: list[tuple[int, int, int]] | None = None,
     session_specs: list[tuple[int, int, int]] | None = None,

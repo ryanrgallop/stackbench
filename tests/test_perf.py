@@ -76,7 +76,7 @@ def test_prefill_curve_case_cold_and_warm(tmp_path) -> None:
     assert len(seen) == 3
     assert seen[0]["temperature"] == 0.0 and seen[0]["max_tokens"] == 16
     assert seen[1]["temperature"] == 0.0 and seen[1]["max_tokens"] == 16
-    assert seen[2]["temperature"] == 0.0 and seen[2]["max_tokens"] == 256
+    assert seen[2]["temperature"] == 0.0 and "max_tokens" not in seen[2]
     # Same long prefix across all 3 turns, different final instructions.
     cold_txt = seen[0]["messages"][1]["content"]
     warm_txt = seen[1]["messages"][1]["content"]
@@ -145,13 +145,15 @@ def test_decode_concurrency_case() -> None:
         model="m",
         transport=httpx.MockTransport(handler),
     )
-    case = DecodeConcurrencyCase(prompt_kind="code", concurrency=4, max_tokens=400)
+    case = DecodeConcurrencyCase(prompt_kind="code", concurrency=4)
     res = case.run(client, RunContext(repeat=0, seed=None))
 
     assert res.status == "pass"
     assert len(seen_payloads) == 4
-    assert all(p["temperature"] == 0.0 and p["max_tokens"] == 400 for p in seen_payloads)
+    assert all(p["temperature"] == 0.0 and "max_tokens" not in p for p in seen_payloads)
     assert res.details["concurrency"] == 4
+    assert res.details["max_tokens"] is None
+    assert res.details["visible_stream_count"] == 4
     assert res.details["aggregate_tok_s"] > 0
     assert res.telemetry["completion_tokens"] == 400
 
