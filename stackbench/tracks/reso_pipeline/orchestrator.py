@@ -317,7 +317,7 @@ def _resolve_transcript_paths(
 class ResoIsolatedMilestoneCase:
     milestone: int
     max_steps: int = 120
-    wall_timeout_s: float = 3600.0
+    wall_timeout_s: float = 0.0
     n_properties: int = 3000
     track: str = "reso_pipeline"
     case_id: str = ""
@@ -468,7 +468,7 @@ class ResoIsolatedMilestoneCase:
 @dataclass
 class ResoContinuousCase:
     max_steps_per_milestone: int = 120
-    wall_timeout_per_milestone_s: float = 3600.0
+    wall_timeout_per_milestone_s: float = 0.0
     n_properties: int = 3000
     track: str = "reso_pipeline"
     case_id: str = "continuous_m1_to_m6"

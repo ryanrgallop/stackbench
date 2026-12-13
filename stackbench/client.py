@@ -101,7 +101,7 @@ class OpenAICompatClient:
         base_url: str | None = None,
         model: str = "local-model",
         api_key: str | None = None,
-        timeout_s: float = 600.0,
+        timeout_s: float = 0.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         resolved_url = base_url or os.environ.get("BENCH_BASE_URL") or DEFAULT_BASE_URL
@@ -237,10 +237,10 @@ class OpenAICompatClient:
         finish_reason: str | None = None
         raw_usage: dict[str, Any] = {}
         saw_done = False
-        wall_timed_out = False
         error_type: str | None = None
 
-        timeout = httpx.Timeout(connect=30.0, read=self.timeout_s, write=60.0, pool=30.0)
+        read_timeout = self.timeout_s if self.timeout_s > 0 else None
+        timeout = httpx.Timeout(connect=30.0, read=read_timeout, write=60.0, pool=30.0)
         client_kwargs: dict[str, Any] = {"timeout": timeout}
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
@@ -266,9 +266,6 @@ class OpenAICompatClient:
                         )
 
                     for line in resp.iter_lines():
-                        if self.timeout_s > 0 and (time.perf_counter() - t_start) >= self.timeout_s:
-                            wall_timed_out = True
-                            break
                         if not line:
                             continue
                         if not line.startswith("data:"):
@@ -360,12 +357,7 @@ class OpenAICompatClient:
         content = "".join(content_parts)
         reasoning = "".join(reasoning_parts)
         has_any_output = bool(content or reasoning or tool_acc)
-        if wall_timed_out:
-            if not has_any_output:
-                raise InfraError("timeout", f"Request exceeded wall timeout after {self.timeout_s}s")
-            finish_reason = "wall_timeout"
-            error_type = "wall_timeout"
-        elif finish_reason is None and not saw_done:
+        if finish_reason is None and not saw_done:
             if not has_any_output:
                 raise InfraError("stream_error", "SSE stream closed before [DONE] or finish_reason")
             finish_reason = "stream_eof_incomplete"

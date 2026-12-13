@@ -272,7 +272,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--api-key", default=None, help="API key (or BENCH_API_KEY / OPENAI_API_KEY)")
     p_run.add_argument("--model", default="local-model", help="Target model ID")
     p_run.add_argument("--temperature", type=float, default=None, help="Optional sampling temperature for quality tracks")
-    p_run.add_argument("--timeout-s", type=float, default=600.0, help="Per-request read timeout")
+    p_run.add_argument(
+        "--timeout-s",
+        type=float,
+        default=0.0,
+        help="Per-chunk read idle timeout in seconds (0 = unlimited)",
+    )
     p_run.add_argument("--wall-timeout-s", type=float, default=None, help="Per-milestone wall-clock budget in seconds (0 = unlimited)")
     p_run.add_argument("--max-steps", type=int, default=None, help="Max agent loop steps per coding or web workflow case")
     p_run.add_argument("--max-misclicks", type=int, default=None, help="Max non-interactive misclicks per web_workflow case")

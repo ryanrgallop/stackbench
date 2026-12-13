@@ -546,7 +546,7 @@ def run_code_loop(
     system_prompt: str,
     user_prompt: str,
     max_steps: int = 120,
-    wall_timeout_s: float = 3600.0,
+    wall_timeout_s: float = 0.0,
     loop_repeat_threshold: int = 4,
     temperature: float | None = None,
     seed: int | None = None,

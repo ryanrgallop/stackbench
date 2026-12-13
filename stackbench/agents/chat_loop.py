@@ -66,7 +66,7 @@ def run_chat_loop(
     tools: list[dict[str, Any]] | None = None,
     tool_executor: ToolExecutor | None = None,
     max_steps_per_turn: int = 12,
-    wall_timeout_s: float = 300.0,
+    wall_timeout_s: float = 0.0,
     temperature: float | None = None,
     seed: int | None = None,
     extra_body: dict[str, Any] | None = None,
@@ -90,7 +90,7 @@ def run_chat_loop(
         turn_steps = 0
 
         while True:
-            if time.perf_counter() - t0 >= wall_timeout_s:
+            if wall_timeout_s > 0 and time.perf_counter() - t0 >= wall_timeout_s:
                 transcript.stop_reason = "wall_timeout"
                 break
             if turn_steps >= max_steps_per_turn:

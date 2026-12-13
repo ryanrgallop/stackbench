@@ -240,7 +240,7 @@ class WebWorkflowCase:
     case_id: str
     description: str
     max_steps: int = 45
-    wall_timeout_s: float = 480.0
+    wall_timeout_s: float = 0.0
     max_misclicks: int = 10
     track: str = "web_workflow"
 
@@ -427,7 +427,7 @@ def build_web_workflow_cases() -> list[WebWorkflowCase]:
                 "exclude 55+ features, sort spreadsheet by DOM ascending, and export Custom Market Analysis CSV"
             ),
             max_steps=45,
-            wall_timeout_s=480.0,
+            wall_timeout_s=0.0,
             max_misclicks=10,
         ),
         WebWorkflowCase(
@@ -437,7 +437,7 @@ def build_web_workflow_cases() -> list[WebWorkflowCase]:
                 "switch from Subscribe & Save to One-Time, decline protection upsell, apply promo, and place order"
             ),
             max_steps=45,
-            wall_timeout_s=480.0,
+            wall_timeout_s=0.0,
             max_misclicks=10,
         ),
     ]

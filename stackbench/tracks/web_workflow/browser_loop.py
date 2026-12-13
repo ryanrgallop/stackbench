@@ -411,7 +411,7 @@ def run_browser_workflow(
     transcript_path: Path | None,
     transcript_context: dict[str, Any],
     max_steps: int = 45,
-    wall_timeout_s: float = 480.0,
+    wall_timeout_s: float = 0.0,
     max_misclicks: int = 10,
     loop_repeat_threshold: int = 4,
     temperature: float | None = None,
@@ -725,8 +725,14 @@ def run_browser_workflow(
                     stop_reason = step_stop
                     break
 
+                elapsed_s = time.perf_counter() - t0
+                elapsed_str = (
+                    f"{elapsed_s:.1f}s/{wall_timeout_s:.0f}s"
+                    if wall_timeout_s > 0
+                    else f"{elapsed_s:.1f}s"
+                )
                 status_line = (
-                    f"Step {steps}/{max_steps} | Elapsed: {time.perf_counter() - t0:.1f}s/{wall_timeout_s:.0f}s "
+                    f"Step {steps}/{max_steps} | Elapsed: {elapsed_str} "
                     f"| Misclicks: {misclicks}/{max_misclicks} | Downloads: {len(downloads)}"
                 )
                 if post_state.get("active_modal"):
