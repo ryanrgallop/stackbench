@@ -278,6 +278,21 @@ def _format_k(tokens: int) -> str:
     return str(tokens)
 
 
+def _perf_extra_body(ctx: RunContext, *, low_reasoning: bool = False) -> dict[str, Any] | None:
+    raw = ctx.extra.get("perf_extra_body")
+    explicit_perf = raw is not None
+    if raw is None:
+        raw = ctx.extra.get("extra_body")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    body = dict(raw)
+    if low_reasoning and not explicit_perf and "reasoning_effort" in body:
+        val = str(body["reasoning_effort"]).strip().lower()
+        if val not in {"none", "minimal", "low"}:
+            body["reasoning_effort"] = "low"
+    return body
+
+
 def _calibrate_target_tokens(
     client: OpenAICompatClient,
     *,
@@ -423,7 +438,7 @@ class PrefillCurveCase:
             )
 
         nonce = uuid.uuid4().hex[:12]
-        extra_body = ctx.extra.get("perf_extra_body")
+        extra_body = _perf_extra_body(ctx)
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
 
         try:
@@ -667,7 +682,7 @@ class DecodeConcurrencyCase:
 
     def run(self, client: OpenAICompatClient, ctx: RunContext) -> CaseResult:
         prompt = DECODE_PROMPTS[self.prompt_kind]
-        extra_body = ctx.extra.get("perf_extra_body")
+        extra_body = _perf_extra_body(ctx, low_reasoning=True)
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         append_transcript_record(
             t_abs,
@@ -913,7 +928,7 @@ class BotOverlapContentionCase:
             )
 
         nonce = uuid.uuid4().hex[:12]
-        extra_body = ctx.extra.get("perf_extra_body")
+        extra_body = _perf_extra_body(ctx)
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
 
         try:
@@ -1347,7 +1362,7 @@ class MultiSessionCacheCase:
             )
 
         nonce = uuid.uuid4().hex[:12]
-        extra_body = ctx.extra.get("perf_extra_body")
+        extra_body = _perf_extra_body(ctx)
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
 
         try:

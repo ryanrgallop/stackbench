@@ -384,3 +384,23 @@ def test_decode_code_prompt_embedded_module_compiles() -> None:
     from stackbench.tracks.perf import _EXISTING_JOB_QUEUE_PY
 
     compile(_EXISTING_JOB_QUEUE_PY, "job_queue.py", "exec")
+
+
+def test_perf_forwards_extra_body_and_lowers_decode_effort() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content.decode()))
+        return _sse_response("ok", prompt_tokens=32, completion_tokens=10)
+
+    client = OpenAICompatClient(
+        base_url="http://localhost:8000/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+    )
+    ctx = RunContext(repeat=0, seed=None, extra={"extra_body": {"reasoning_effort": "high"}})
+    DecodeConcurrencyCase(prompt_kind="code", concurrency=1).run(client, ctx)
+    assert seen[-1]["reasoning_effort"] == "low"
+
+    PrefillCurveCase(target_tokens=512).run(client, ctx)
+    assert seen[-1]["reasoning_effort"] == "high"
