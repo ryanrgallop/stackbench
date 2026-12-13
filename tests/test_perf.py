@@ -332,3 +332,55 @@ def test_build_perf_cases_profiles() -> None:
     assert "bot_sessions_4x32k" in fast_ids
     assert "bot_overlap_128k_3active_1wake" in full_ids
     assert "bot_sessions_6x40k" in full_ids
+
+
+def test_decode_phase_split_reasoning_vs_visible() -> None:
+    class _PhasedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for i in range(6):
+                time.sleep(0.015)
+                frame = {"choices": [{"delta": {"reasoning_content": f"think_{i} "}}]}
+                yield f"data: {json.dumps(frame)}\n\n".encode()
+            for i in range(6):
+                time.sleep(0.004)
+                frame = {"choices": [{"delta": {"content": f"def f{i}(): return {i}\n"}}]}
+                yield f"data: {json.dumps(frame)}\n\n".encode()
+            done_frame = {
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 1200,
+                    "completion_tokens": 92,
+                    "completion_tokens_details": {"reasoning_tokens": 31},
+                },
+            }
+            yield f"data: {json.dumps(done_frame)}\n\ndata: [DONE]\n\n".encode()
+
+    client = OpenAICompatClient(
+        base_url="http://localhost:8000/v1",
+        model="m",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, stream=_PhasedStream(), headers={"content-type": "text/event-stream"}
+            )
+        ),
+    )
+    case = DecodeConcurrencyCase(prompt_kind="code", concurrency=1)
+    res = case.run(client, RunContext(repeat=0, seed=None))
+
+    assert res.status == "pass"
+    reas_tps = res.details["per_stream_reasoning_median_tok_s"]
+    vis_tps = res.details["per_stream_visible_median_tok_s"]
+    assert reas_tps is not None and vis_tps is not None
+    assert vis_tps > reas_tps * 2.5
+    assert res.details["median_ttft_visible_s"] > res.details["median_ttft_s"]
+    assert res.details["total_reasoning_tokens"] == 31
+    assert res.details["total_visible_tokens"] == 61
+    assert res.details["visible_stream_count"] == 1
+    assert res.telemetry["visible_tok_s"] == vis_tps
+    assert res.telemetry["reasoning_tok_s"] == reas_tps
+
+
+def test_decode_code_prompt_embedded_module_compiles() -> None:
+    from stackbench.tracks.perf import _EXISTING_JOB_QUEUE_PY
+
+    compile(_EXISTING_JOB_QUEUE_PY, "job_queue.py", "exec")

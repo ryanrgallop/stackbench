@@ -42,8 +42,17 @@ def _extract_perf_series(records: list[dict[str, Any]]) -> dict[str, Any]:
                     "prompt_kind": details.get("prompt_kind"),
                     "concurrency": details.get("concurrency"),
                     "per_stream_median_tok_s": details.get("per_stream_median_tok_s"),
+                    "per_stream_reasoning_median_tok_s": details.get(
+                        "per_stream_reasoning_median_tok_s"
+                    ),
+                    "per_stream_visible_median_tok_s": details.get(
+                        "per_stream_visible_median_tok_s"
+                    ),
                     "aggregate_tok_s": details.get("aggregate_tok_s"),
                     "median_ttft_s": details.get("median_ttft_s"),
+                    "median_ttft_visible_s": details.get("median_ttft_visible_s"),
+                    "total_reasoning_tokens": details.get("total_reasoning_tokens"),
+                    "total_visible_tokens": details.get("total_visible_tokens"),
                 }
             )
         elif kind == "overlap":
@@ -256,16 +265,29 @@ def _render_markdown(entries: list[dict[str, Any]]) -> str:
     has_decode = any(bool(entry["perf"].get("decode")) for entry in entries)
     if has_decode:
         lines.extend(["", "## Perf Decode Concurrency", ""])
-        lines.append("| Model | Prompt | Concurrency | Median TTFT (s) | Per-Stream tok/s | Aggregate tok/s |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append(
+            "| Model | Prompt | Concurrency | Median TTFT (s) | Think tok/s | Visible tok/s | Per-Stream tok/s | Aggregate tok/s |"
+        )
+        lines.append("|---|---|---|---|---|---|---|---|")
         for entry in entries:
             model_lbl = _model_label(entry["meta"])
             for row in entry["perf"].get("decode") or []:
                 m_ttft = f"{row['median_ttft_s']:.2f}" if isinstance(row.get("median_ttft_s"), (int, float)) else "n/a"
+                thk_tps = (
+                    f"{row['per_stream_reasoning_median_tok_s']:.1f}"
+                    if isinstance(row.get("per_stream_reasoning_median_tok_s"), (int, float))
+                    else "n/a"
+                )
+                vis_tps = (
+                    f"{row['per_stream_visible_median_tok_s']:.1f}"
+                    if isinstance(row.get("per_stream_visible_median_tok_s"), (int, float))
+                    else "n/a"
+                )
                 ps_tps = f"{row['per_stream_median_tok_s']:.1f}" if isinstance(row.get("per_stream_median_tok_s"), (int, float)) else "n/a"
                 agg_tps = f"{row['aggregate_tok_s']:.1f}" if isinstance(row.get("aggregate_tok_s"), (int, float)) else "n/a"
                 lines.append(
-                    f"| {model_lbl} | {row.get('prompt_kind', 'n/a')} | {row.get('concurrency', 'n/a')} | {m_ttft} | {ps_tps} | {agg_tps} |"
+                    f"| {model_lbl} | {row.get('prompt_kind', 'n/a')} | {row.get('concurrency', 'n/a')} "
+                    f"| {m_ttft} | {thk_tps} | {vis_tps} | {ps_tps} | {agg_tps} |"
                 )
 
     has_overlap = any(bool(entry["perf"].get("overlap")) for entry in entries)

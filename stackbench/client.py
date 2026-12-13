@@ -226,6 +226,10 @@ class OpenAICompatClient:
         t_start = time.perf_counter()
         ttft_s: float | None = None
         first_token_at: float | None = None
+        first_reasoning_at: float | None = None
+        last_reasoning_at: float | None = None
+        first_visible_at: float | None = None
+        last_visible_at: float | None = None
         chunk_timestamps: list[float] = []
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -292,10 +296,13 @@ class OpenAICompatClient:
                         delta = choice.get("delta") or {}
 
                         frame_has_token = False
+                        frame_has_reasoning = False
+                        frame_has_visible = False
 
                         c_delta = delta.get("content")
                         if isinstance(c_delta, str) and c_delta:
                             frame_has_token = True
+                            frame_has_visible = True
                             content_parts.append(c_delta)
 
                         r_delta = delta.get("reasoning_content")
@@ -303,11 +310,13 @@ class OpenAICompatClient:
                             r_delta = delta.get("reasoning")
                         if isinstance(r_delta, str) and r_delta:
                             frame_has_token = True
+                            frame_has_reasoning = True
                             reasoning_parts.append(r_delta)
 
                         tc_deltas = delta.get("tool_calls")
                         if isinstance(tc_deltas, list) and tc_deltas:
                             frame_has_token = True
+                            frame_has_visible = True
                             for tc in tc_deltas:
                                 idx = int(tc.get("index", 0))
                                 slot = tool_acc.setdefault(
@@ -329,6 +338,14 @@ class OpenAICompatClient:
                                 ttft_s = now - t_start
                                 if on_first_token is not None:
                                     on_first_token(now)
+                            if frame_has_reasoning:
+                                if first_reasoning_at is None:
+                                    first_reasoning_at = now
+                                last_reasoning_at = now
+                            if frame_has_visible:
+                                if first_visible_at is None:
+                                    first_visible_at = now
+                                last_visible_at = now
         except _StreamOptionsRejected:
             raise
         except InfraError:
@@ -338,7 +355,8 @@ class OpenAICompatClient:
         except httpx.HTTPError as exc:
             raise InfraError("connection_error", f"HTTP transport error: {exc}") from exc
 
-        total_s = time.perf_counter() - t_start
+        t_end = time.perf_counter()
+        total_s = t_end - t_start
         content = "".join(content_parts)
         reasoning = "".join(reasoning_parts)
         has_any_output = bool(content or reasoning or tool_acc)
@@ -417,6 +435,36 @@ class OpenAICompatClient:
 
         visible_tokens = max(0, completion_tokens - reasoning_tokens)
 
+        ttft_visible_s = (first_visible_at - t_start) if first_visible_at is not None else None
+
+        reasoning_s: float | None = None
+        reasoning_tok_s: float | None = None
+        if first_reasoning_at is not None:
+            if last_reasoning_at is not None and last_reasoning_at > first_reasoning_at:
+                reasoning_s = last_reasoning_at - first_reasoning_at
+                if reasoning_tokens > 1 and reasoning_s > 1e-6:
+                    reasoning_tok_s = (reasoning_tokens - 1) / reasoning_s
+            elif first_visible_at is not None and first_visible_at > first_reasoning_at:
+                reasoning_s = first_visible_at - first_reasoning_at
+                if reasoning_tokens > 0 and reasoning_s > 1e-6:
+                    reasoning_tok_s = reasoning_tokens / reasoning_s
+            else:
+                reasoning_s = 0.0
+
+        visible_s: float | None = None
+        visible_tok_s: float | None = None
+        if first_visible_at is not None:
+            if last_visible_at is not None and last_visible_at > first_visible_at:
+                visible_s = last_visible_at - first_visible_at
+                if visible_tokens > 1 and visible_s > 1e-6:
+                    visible_tok_s = (visible_tokens - 1) / visible_s
+            elif t_end > first_visible_at:
+                visible_s = t_end - first_visible_at
+                if visible_tokens > 0 and visible_s > 1e-6:
+                    visible_tok_s = visible_tokens / visible_s
+            else:
+                visible_s = 0.0
+
         decode_tok_s: float | None = None
         if ttft_s is not None and completion_tokens > 0:
             decode_window = total_s - ttft_s
@@ -441,8 +489,13 @@ class OpenAICompatClient:
 
         telemetry = StepTelemetry(
             ttft_s=ttft_s,
+            ttft_visible_s=ttft_visible_s,
             total_s=total_s,
+            reasoning_s=reasoning_s,
+            visible_s=visible_s,
             decode_tok_s=decode_tok_s,
+            reasoning_tok_s=reasoning_tok_s,
+            visible_tok_s=visible_tok_s,
             prefill_tok_s=prefill_tok_s,
             max_itl_s=max_itl_s,
             p95_itl_s=p95_itl_s,

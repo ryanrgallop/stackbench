@@ -68,16 +68,160 @@ _EVENTS = (
     "metrics_sampled",
 )
 
+_EXISTING_JOB_QUEUE_PY = '''from __future__ import annotations
+
+import heapq
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+
+@dataclass(order=True)
+class _HeapEntry:
+    priority: int
+    available_at: float
+    seq: int
+    job_id: str = field(compare=False)
+
+
+@dataclass
+class Job:
+    job_id: str
+    payload: dict[str, Any]
+    priority: int = 10
+    max_attempts: int = 3
+    attempts: int = 0
+    status: str = "queued"
+    worker_id: str | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    available_at: float = 0.0
+    last_error: str | None = None
+
+
+class JobQueue:
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._jobs: dict[str, Job] = {}
+        self._heap: list[_HeapEntry] = []
+
+    def submit(
+        self,
+        job_id: str,
+        payload: dict[str, Any],
+        *,
+        priority: int = 10,
+        max_attempts: int = 3,
+        delay_s: float = 0.0,
+    ) -> Job:
+        with self._lock:
+            if job_id in self._jobs:
+                raise ValueError(f"duplicate job_id: {job_id}")
+            now = self._clock()
+            avail = now + max(0.0, delay_s)
+            job = Job(
+                job_id=job_id,
+                payload=dict(payload),
+                priority=priority,
+                max_attempts=max(1, max_attempts),
+                created_at=now,
+                updated_at=now,
+                available_at=avail,
+            )
+            self._jobs[job_id] = job
+            self._seq += 1
+            heapq.heappush(self._heap, _HeapEntry(priority, avail, self._seq, job_id))
+            return job
+
+    def claim(self, worker_id: str) -> Job | None:
+        with self._lock:
+            now = self._clock()
+            deferred: list[_HeapEntry] = []
+            claimed: Job | None = None
+            while self._heap:
+                entry = heapq.heappop(self._heap)
+                job = self._jobs.get(entry.job_id)
+                if job is None or job.status != "queued":
+                    continue
+                if entry.available_at > now:
+                    deferred.append(entry)
+                    continue
+                job.status = "running"
+                job.worker_id = worker_id
+                job.attempts += 1
+                job.updated_at = now
+                claimed = job
+                break
+            for entry in deferred:
+                heapq.heappush(self._heap, entry)
+            return claimed
+
+    def ack(self, job_id: str, worker_id: str) -> Job:
+        with self._lock:
+            job = self._require_running(job_id, worker_id)
+            job.status = "completed"
+            job.updated_at = self._clock()
+            return job
+
+    def fail(self, job_id: str, worker_id: str, error: str, *, retry_delay_s: float = 0.0) -> Job:
+        with self._lock:
+            job = self._require_running(job_id, worker_id)
+            now = self._clock()
+            job.last_error = error
+            job.updated_at = now
+            if job.attempts < job.max_attempts:
+                job.status = "queued"
+                job.worker_id = None
+                job.available_at = now + max(0.0, retry_delay_s)
+                self._seq += 1
+                heapq.heappush(
+                    self._heap,
+                    _HeapEntry(job.priority, job.available_at, self._seq, job.job_id),
+                )
+            else:
+                job.status = "failed"
+            return job
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def _require_running(self, job_id: str, worker_id: str) -> Job:
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if job.status != "running" or job.worker_id != worker_id:
+            raise RuntimeError(f"job {job_id} is not owned by {worker_id}")
+        return job
+'''
+
 DECODE_PROMPTS: dict[str, str] = {
     "prose": (
-        "Explain how paged attention and continuous batching work together in an LLM serving engine. "
-        "Cover physical KV block allocation, preemption or recomputation under memory pressure, "
-        "chunked prefill trade-offs between TTFT and inter-token latency, and prefix caching."
+        "Write a concise, direct technical explanation (~500-700 words across four short sections) "
+        "of how paged attention and continuous batching work together in an LLM serving engine. "
+        "Cover: (1) physical KV block allocation, (2) preemption or recomputation under memory pressure, "
+        "(3) chunked prefill trade-offs between TTFT and inter-token latency, and (4) prefix caching. "
+        "Keep it focused and practical without exhaustive derivations or tangents."
     ),
     "code": (
-        "Write a self-contained Python 3.11 module implementing a thread-safe LRU cache with "
-        "per-entry TTL expiration, background or lazy pruning, hit/miss statistics, and a small "
-        "set of assertions exercising eviction order, expiration, and concurrent updates."
+        "Update the Python 3.11 module below to add three concrete features while keeping the existing "
+        "API and behavior intact:\n"
+        "1. Optional `ttl_s: float | None = None` on `submit()` storing `expires_at` on `Job`; "
+        "queued jobs past `expires_at` transition to status `\"expired\"` during lazy checks in `claim()` "
+        "and via a new `purge_expired() -> int` method.\n"
+        "2. A frozen `QueueStats` dataclass (`submitted`, `claimed`, `completed`, `failed`, `retried`, "
+        "`expired`, `queued`, `running`) returned by a new `stats() -> QueueStats` method.\n"
+        "3. A concise `if __name__ == \"__main__\":` block with 5 assertions covering priority ordering, "
+        "retry delay and failure exhaustion, TTL expiration + `purge_expired()`, and `stats()` counts "
+        "using a deterministic fake clock.\n\n"
+        "Return the complete updated module in a single Python code block. Keep the implementation "
+        "straightforward and standard-library only without adding unrelated abstractions.\n\n"
+        "```python\n"
+        f"{_EXISTING_JOB_QUEUE_PY}"
+        "```"
     ),
 }
 
@@ -459,8 +603,13 @@ class PrefillCurveCase:
             "warm_prefill_tok_s": warm_resp.telemetry.prefill_tok_s,
             "cache_speedup": cache_speedup,
             "depth_decode_tok_s": decode_resp.telemetry.decode_tok_s,
+            "depth_reasoning_tok_s": decode_resp.telemetry.reasoning_tok_s,
+            "depth_visible_tok_s": decode_resp.telemetry.visible_tok_s,
             "depth_decode_tokens": decode_resp.telemetry.completion_tokens,
+            "depth_reasoning_tokens": decode_resp.telemetry.reasoning_tokens,
+            "depth_visible_tokens": decode_resp.telemetry.visible_tokens,
             "depth_decode_ttft_s": decode_resp.telemetry.ttft_s,
+            "depth_ttft_visible_s": decode_resp.telemetry.ttft_visible_s,
             "usage_estimated": cold_resp.telemetry.usage_estimated,
         }
         append_transcript_record(
@@ -616,14 +765,33 @@ class DecodeConcurrencyCase:
         decode_rates = [
             float(t["decode_tok_s"]) for t in valid if isinstance(t.get("decode_tok_s"), (int, float))
         ]
+        reasoning_rates = [
+            float(t["reasoning_tok_s"])
+            for t in valid
+            if isinstance(t.get("reasoning_tok_s"), (int, float))
+        ]
+        visible_rates = [
+            float(t["visible_tok_s"])
+            for t in valid
+            if isinstance(t.get("visible_tok_s"), (int, float))
+        ]
         ttfts = [float(t["ttft_s"]) for t in valid if isinstance(t.get("ttft_s"), (int, float))]
+        visible_ttfts = [
+            float(t["ttft_visible_s"])
+            for t in valid
+            if isinstance(t.get("ttft_visible_s"), (int, float))
+        ]
         total_completion = sum(int(t.get("completion_tokens", 0)) for t in valid)
         total_prompt = sum(int(t.get("prompt_tokens", 0)) for t in valid)
         total_reasoning = sum(int(t.get("reasoning_tokens", 0)) for t in valid)
+        total_visible = sum(int(t.get("visible_tokens", 0)) for t in valid)
         aggregate_tok_s = (total_completion / wall_s) if wall_s > 1e-6 else None
 
         median_decode = statistics.median(decode_rates) if decode_rates else None
+        median_reasoning = statistics.median(reasoning_rates) if reasoning_rates else None
+        median_visible = statistics.median(visible_rates) if visible_rates else None
         median_ttft = statistics.median(ttfts) if ttfts else None
+        median_ttft_visible = statistics.median(visible_ttfts) if visible_ttfts else None
 
         finish_reasons = [r.get("finish_reason") for r in valid_recs]
         visible_stream_count = sum(1 for r in valid_recs if (r.get("assistant_text") or "").strip())
@@ -636,10 +804,14 @@ class DecodeConcurrencyCase:
             "wall_s": wall_s,
             "per_stream_median_tok_s": median_decode,
             "per_stream_mean_tok_s": statistics.mean(decode_rates) if decode_rates else None,
+            "per_stream_reasoning_median_tok_s": median_reasoning,
+            "per_stream_visible_median_tok_s": median_visible,
             "aggregate_tok_s": aggregate_tok_s,
             "median_ttft_s": median_ttft,
+            "median_ttft_visible_s": median_ttft_visible,
             "total_completion_tokens": total_completion,
             "total_reasoning_tokens": total_reasoning,
+            "total_visible_tokens": total_visible,
             "visible_stream_count": visible_stream_count,
             "finish_reasons": finish_reasons,
         }
@@ -672,12 +844,15 @@ class DecodeConcurrencyCase:
             transcript_path=t_rel,
             telemetry={
                 "ttft_s": median_ttft,
+                "ttft_visible_s": median_ttft_visible,
                 "total_s": wall_s,
                 "decode_tok_s": median_decode,
+                "reasoning_tok_s": median_reasoning,
+                "visible_tok_s": median_visible,
                 "prompt_tokens": total_prompt,
                 "completion_tokens": total_completion,
                 "reasoning_tokens": total_reasoning,
-                "visible_tokens": max(0, total_completion - total_reasoning),
+                "visible_tokens": total_visible,
                 "malformed_tool_args": 0,
                 "markup_leaks": [],
             },

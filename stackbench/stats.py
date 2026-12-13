@@ -212,6 +212,30 @@ def _extract_prefill_by_case(records: list[dict[str, Any]]) -> dict[str, dict[st
     return out
 
 
+def _extract_decode_by_case(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        if rec.get("track") != "perf" or rec.get("status") != "pass":
+            continue
+        det = rec.get("details") or {}
+        if det.get("kind") != "decode":
+            continue
+        cid = str(rec.get("case_id", ""))
+        out[cid] = {
+            "prompt_kind": str(det.get("prompt_kind") or ""),
+            "concurrency": int(det.get("concurrency") or 0),
+            "per_stream_median_tok_s": det.get("per_stream_median_tok_s"),
+            "per_stream_reasoning_median_tok_s": det.get("per_stream_reasoning_median_tok_s"),
+            "per_stream_visible_median_tok_s": det.get("per_stream_visible_median_tok_s"),
+            "aggregate_tok_s": det.get("aggregate_tok_s"),
+            "median_ttft_s": det.get("median_ttft_s"),
+            "median_ttft_visible_s": det.get("median_ttft_visible_s"),
+            "total_visible_tokens": det.get("total_visible_tokens"),
+            "total_reasoning_tokens": det.get("total_reasoning_tokens"),
+        }
+    return out
+
+
 def _extract_overlap_by_case(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for rec in records:
@@ -314,6 +338,21 @@ def compare_runs(
         for cid in all_prefill_ids
     ]
 
+    decode_a = _extract_decode_by_case(records_a)
+    decode_b = _extract_decode_by_case(records_b)
+    all_decode_ids = sorted(
+        set(decode_a) | set(decode_b),
+        key=lambda cid: (
+            str((decode_a.get(cid) or decode_b.get(cid) or {}).get("prompt_kind") or ""),
+            int((decode_a.get(cid) or decode_b.get(cid) or {}).get("concurrency") or 0),
+            cid,
+        ),
+    )
+    perf_decode = [
+        {"case_id": cid, "a": decode_a.get(cid), "b": decode_b.get(cid)}
+        for cid in all_decode_ids
+    ]
+
     overlap_a = _extract_overlap_by_case(records_a)
     overlap_b = _extract_overlap_by_case(records_b)
     all_overlap_ids = sorted(
@@ -360,6 +399,7 @@ def compare_runs(
         "tracks": track_comparisons,
         "agent_severity": agent_sev_comparisons,
         "perf_prefill": perf_prefill,
+        "perf_decode": perf_decode,
         "perf_overlap": perf_overlap,
         "perf_sessions": perf_sessions,
     }
@@ -449,6 +489,30 @@ def format_comparison_markdown(comp: dict[str, Any]) -> str:
             a_dec = f"{a_dt} ({a_dn})" if a_dn is not None else a_dt
             b_dec = f"{b_dt} ({b_dn})" if b_dn is not None else b_dt
             lines.append(f"| {item['case_id']} | {a_ct} | {b_ct} | {a_wt} | {b_wt} | {a_dec} | {b_dec} |")
+
+    perf_decode = comp.get("perf_decode") or []
+    if perf_decode:
+        lines.extend(
+            [
+                "",
+                "## Perf Decode Throughput (Thinking vs Visible Output)",
+                "",
+                "| Case | A Visible tok/s | B Visible tok/s | A Think tok/s | B Think tok/s | A Agg tok/s | B Agg tok/s |",
+                "|---|---|---|---|---|---|---|",
+            ]
+        )
+        for item in perf_decode:
+            da = item.get("a") or {}
+            db = item.get("b") or {}
+            a_vis = _fmt_opt_float(da.get("per_stream_visible_median_tok_s"))
+            b_vis = _fmt_opt_float(db.get("per_stream_visible_median_tok_s"))
+            a_thk = _fmt_opt_float(da.get("per_stream_reasoning_median_tok_s"))
+            b_thk = _fmt_opt_float(db.get("per_stream_reasoning_median_tok_s"))
+            a_agg = _fmt_opt_float(da.get("aggregate_tok_s"))
+            b_agg = _fmt_opt_float(db.get("aggregate_tok_s"))
+            lines.append(
+                f"| {item['case_id']} | {a_vis} | {b_vis} | {a_thk} | {b_thk} | {a_agg} | {b_agg} |"
+            )
 
     perf_overlap = comp.get("perf_overlap") or []
     if perf_overlap:

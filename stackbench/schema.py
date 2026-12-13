@@ -145,8 +145,13 @@ class RunMetadata:
 @dataclass
 class StepTelemetry:
     ttft_s: float | None = None
+    ttft_visible_s: float | None = None
     total_s: float = 0.0
+    reasoning_s: float | None = None
+    visible_s: float | None = None
     decode_tok_s: float | None = None
+    reasoning_tok_s: float | None = None
+    visible_tok_s: float | None = None
     prefill_tok_s: float | None = None
     max_itl_s: float | None = None
     p95_itl_s: float | None = None
