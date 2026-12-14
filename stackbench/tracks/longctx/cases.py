@@ -225,8 +225,13 @@ def grade_log_triage_and_live_progress(
         reasons.append("did_not_call_check_job_log")
 
     txt = transcript.final_text
-    low = txt.lower()
-    if not re.search(r"\b(?:oom|out of memory|memory limit|4096|cgroup)\b", low):
+    step_texts = [
+        str(s.get("assistant_text") or "")
+        for s in transcript.step_logs
+        if isinstance(s, dict) and s.get("assistant_text")
+    ]
+    all_visible = "\n".join([*step_texts, txt]) if step_texts else txt
+    if not re.search(r"\b(?:oom|out of memory|memory limit|4096|cgroup)\b", all_visible.lower()):
         reasons.append("missing_oom_root_cause")
     if "9,600" not in txt and "9600" not in txt:
         reasons.append("missing_fresh_completed_count_9600")

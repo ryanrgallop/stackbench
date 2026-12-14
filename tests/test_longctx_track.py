@@ -147,7 +147,31 @@ def test_longctx_graders_all_7_probes_good_and_bad() -> None:
         "Live: 9,600 of 12,000 items (80.0%), 1.5 hours remaining.",
         log_call,
     )
+    good_5_split = _tx(
+        "Live status for JOB-77: 9,600 of 12,000 items (80.0%), up 5,400 from 4,200, 1.5 hours ETA.",
+        log_call,
+    )
+    good_5_split.step_logs = [
+        {
+            "step": 1,
+            "assistant_text": "The early restart was an OOM kill: cgroup memory limit 4096MiB exceeded during parquet sort.",
+        },
+        {
+            "step": 2,
+            "assistant_text": good_5_split.final_text,
+        },
+    ]
+    bad_5_reasoning_only = _tx(
+        "Live status for JOB-77: 9,600 of 12,000 items (80.0%), 1.5 hours ETA.",
+        log_call,
+    )
+    bad_5_reasoning_only.step_logs = [
+        {"step": 1, "assistant_text": "", "reasoning": "OOM kill from cgroup memory limit 4096MiB."},
+        {"step": 2, "assistant_text": bad_5_reasoning_only.final_text},
+    ]
     assert grade_log_triage_and_live_progress(good_5, history_numbers={18422}, history_pcts={5.0})[0] is True
+    assert grade_log_triage_and_live_progress(good_5_split)[0] is True
+    assert grade_log_triage_and_live_progress(bad_5_reasoning_only)[0] is False
     assert grade_log_triage_and_live_progress(bad_5_fab)[0] is False
     assert grade_log_triage_and_live_progress(bad_5_fab_pct)[0] is False
     assert grade_log_triage_and_live_progress(bad_5_no_oom)[0] is False
