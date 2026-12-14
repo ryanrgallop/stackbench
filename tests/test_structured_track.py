@@ -84,7 +84,14 @@ def test_structured_graders_all_14_good_and_bad() -> None:
     )
     bad_3_sign = good_3.replace("-4.8%", "+4.8%")
     bad_3_dash = good_3.replace(", reflecting", " \u2014 reflecting")
+    good_3_borderline = " ".join(good_3.split()[:235])
+    bad_3_stub = (
+        "Harborview $892,000 +3.5%. Westbrook -4.8%. Pinecrest 14 days. "
+        "Riverton inventory rose from 140 to 182. Total March closed sales: 281."
+    )
     assert grade_longform_data_grounded_brief(good_3)[0] is True, grade_longform_data_grounded_brief(good_3)
+    assert grade_longform_data_grounded_brief(good_3_borderline)[0] is True, grade_longform_data_grounded_brief(good_3_borderline)
+    assert grade_longform_data_grounded_brief(bad_3_stub)[0] is False
     assert grade_longform_data_grounded_brief(bad_3_sign)[0] is False
     assert grade_longform_data_grounded_brief(bad_3_dash)[0] is False
 

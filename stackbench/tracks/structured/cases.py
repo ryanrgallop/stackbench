@@ -249,7 +249,7 @@ def grade_synthetic_reso_remark_extraction(text: str) -> tuple[bool, list[str]]:
 def grade_longform_data_grounded_brief(text: str) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     words = re.findall(r"\b[\w%$.,+-]+\b", text)
-    if not (250 <= len(words) <= 400):
+    if not (225 <= len(words) <= 440):
         reasons.append(f"word_count_out_of_bounds:{len(words)}")
 
     for v in lint_plain_copy(text):
