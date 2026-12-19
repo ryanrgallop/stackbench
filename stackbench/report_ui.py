@@ -162,6 +162,35 @@ def extract_report_details(
             else str(meta.get("model") or meta.get("run_id") or f"run_{idx + 1}")
         )
 
+        perf_dec = entry["perf"].get("decode") or []
+        perf_pf = entry["perf"].get("prefill") or []
+        c1_vals = [
+            float(d["per_stream_median_tok_s"])
+            for d in perf_dec
+            if d.get("concurrency") == 1 and isinstance(d.get("per_stream_median_tok_s"), (int, float))
+        ]
+        c4_agg_vals = [
+            float(d["aggregate_tok_s"])
+            for d in perf_dec
+            if d.get("concurrency") == 4 and isinstance(d.get("aggregate_tok_s"), (int, float))
+        ]
+        depth_vals = [
+            float(p["depth_decode_tok_s"])
+            for p in perf_pf
+            if isinstance(p.get("depth_decode_tok_s"), (int, float))
+        ]
+        c1_ttft_vals = [
+            float(d["median_ttft_s"])
+            for d in perf_dec
+            if d.get("concurrency") == 1 and isinstance(d.get("median_ttft_s"), (int, float))
+        ]
+        perf_summary = {
+            "c1_decode_tok_s": round(sum(c1_vals) / float(len(c1_vals)), 1) if c1_vals else None,
+            "depth_decode_tok_s": round(sorted(depth_vals)[len(depth_vals) // 2], 1) if depth_vals else None,
+            "c4_aggregate_tok_s": round(sum(c4_agg_vals) / float(len(c4_agg_vals)), 1) if c4_agg_vals else None,
+            "c1_ttft_s": round(sum(c1_ttft_vals) / float(len(c1_ttft_vals)), 3) if c1_ttft_vals else None,
+        }
+
         runs_out.append(
             {
                 "run_id": meta.get("run_id"),
@@ -181,6 +210,7 @@ def extract_report_details(
                 "shared_composites": (shared.get("composites") if shared else None),
                 "agent_severity": summary.get("agent_severity") or {},
                 "perf": entry["perf"],
+                "perf_summary": perf_summary,
             }
         )
 
@@ -786,7 +816,7 @@ let sortCol = 'four_pillar';
 let scoreScope = 'all';
 let heatmapMode = 'pillars';
 let hwFilter = 'all';
-let paretoX = 'tps';
+let paretoX = 'c1';
 let paretoY = 'four_pillar';
 let swimCaseIdx = 0;
 let swimTrackFilter = 'all';
@@ -908,7 +938,10 @@ function renderHeatmap() {{
       const tip = `Clean checks: ${{cleanCp}}/${{g.checks_total}} | Raw partial checks: ${{g.checks_passed}}/${{g.checks_total}} | Clean stops: ${{g.clean_completions}}/${{g.total_scored}}`;
       return `<td title="${{esc(tip)}}"><span class="cell-pill" style="${{heatStyle(pct)}}">${{pct.toFixed(0)}}%${{rawNote}}${{star}}</span></td>`;
     }}).join('');
-    const tps = typeof r.overall.median_decode_tok_s === 'number' ? `${{r.overall.median_decode_tok_s.toFixed(1)}} tok/s` : 'n/a';
+    const ps = r.perf_summary || {{}};
+    const tps = typeof ps.c1_decode_tok_s === 'number'
+      ? `${{ps.c1_decode_tok_s.toFixed(1)}} tok/s (c=1)`
+      : (typeof r.overall.median_decode_tok_s === 'number' ? `${{r.overall.median_decode_tok_s.toFixed(1)}} tok/s (eval)` : 'n/a');
     return `<tr>
       <td>
         <div class="model-name"><span class="swatch" style="background:${{COLORS[idx % COLORS.length]}};margin-right:7px;"></span>${{esc(r.label)}}</div>
@@ -952,22 +985,41 @@ function renderPareto() {{
   const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
   if (!canShared) scoreScope = 'all';
 
+  const xMeta = {{
+    c1: {{ axis: 'Isolated Single-Stream Decode (perf c=1, tok/s)', unit: 'tok/s (c=1)' }},
+    depth: {{ axis: 'Isolated Depth Decode 8k-64k (perf c=1, tok/s)', unit: 'tok/s (depth)' }},
+    c4: {{ axis: 'Concurrent Aggregate Throughput (perf c=4, tok/s)', unit: 'tok/s (c=4 agg)' }},
+    eval: {{ axis: 'Parallel Eval-Load Median Decode (--workers, tok/s)', unit: 'tok/s (eval)' }},
+    ttft: {{ axis: 'Median TTFT (s, lower is faster)', unit: 's TTFT' }},
+  }}[paretoX] || {{ axis: 'Decode Throughput (tok/s)', unit: 'tok/s' }};
+
+  const getX = r => {{
+    const ps = r.perf_summary || {{}};
+    if (paretoX === 'c1') return typeof ps.c1_decode_tok_s === 'number' ? ps.c1_decode_tok_s : r.overall.median_decode_tok_s;
+    if (paretoX === 'depth') return ps.depth_decode_tok_s;
+    if (paretoX === 'c4') return ps.c4_aggregate_tok_s;
+    if (paretoX === 'eval') return r.overall.median_decode_tok_s;
+    return typeof ps.c1_ttft_s === 'number' ? ps.c1_ttft_s : r.overall.median_ttft_s;
+  }};
+
   const W = 900, H = 350, padL = 64, padR = 36, padT = 24, padB = 46;
-  const pts = runs.map((r, i) => {{
-    const rv = runView(r);
-    const rawPct = rv.overall.checks_total ? (100 * rv.overall.checks_passed) / rv.overall.checks_total : 0;
-    let yVal = rawPct;
-    if (paretoY === 'four_pillar' && typeof rv.composites.four_pillar_pct === 'number') yVal = rv.composites.four_pillar_pct;
-    else if (paretoY === 'text_code' && typeof rv.composites.text_code_pct === 'number') yVal = rv.composites.text_code_pct;
-    const xVal = paretoX === 'tps' ? Number(r.overall.median_decode_tok_s || 0) : Number(r.overall.median_ttft_s || 0);
-    const reason = Number(r.overall.reasoning_token_ratio || 0) * 100;
-    return {{
-      idx: allRuns.indexOf(r), num: i + 1, label: r.label, hw: r.hardware_profile, yVal, xVal, reason,
-      color: COLORS[allRuns.indexOf(r) % COLORS.length],
-    }};
-  }});
-  const minX = paretoX === 'tps' ? 0 : Math.max(0, Math.min(...pts.map(p => p.xVal), 0) - 0.05);
-  const maxX = Math.max(1, ...pts.map(p => p.xVal)) * 1.18;
+  const pts = runs
+    .map(r => [r, getX(r)])
+    .filter(([, xv]) => typeof xv === 'number' && xv > 0)
+    .map(([r, xv], i) => {{
+      const rv = runView(r);
+      const rawPct = rv.overall.checks_total ? (100 * rv.overall.checks_passed) / rv.overall.checks_total : 0;
+      let yVal = rawPct;
+      if (paretoY === 'four_pillar' && typeof rv.composites.four_pillar_pct === 'number') yVal = rv.composites.four_pillar_pct;
+      else if (paretoY === 'text_code' && typeof rv.composites.text_code_pct === 'number') yVal = rv.composites.text_code_pct;
+      const reason = Number(r.overall.reasoning_token_ratio || 0) * 100;
+      return {{
+        idx: allRuns.indexOf(r), num: i + 1, label: r.label, hw: r.hardware_profile, yVal, xVal: Number(xv), reason,
+        color: COLORS[allRuns.indexOf(r) % COLORS.length],
+      }};
+    }});
+  const minX = paretoX === 'ttft' ? Math.max(0, Math.min(...pts.map(p => p.xVal), 0) - 0.05) : 0;
+  const maxX = Math.max(1, ...pts.map(p => p.xVal)) * 1.15;
   const minDataY = pts.length ? Math.min(...pts.map(p => p.yVal)) : 50;
   const minY = Math.max(0, Math.floor(minDataY / 5) * 5 - 5);
   const maxY = 100;
@@ -982,7 +1034,7 @@ function renderPareto() {{
 
   const xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {{
     const v = minX + (maxX - minX) * f;
-    const lbl = paretoX === 'tps' ? `${{Math.round(v)}}` : `${{v.toFixed(2)}}s`;
+    const lbl = paretoX === 'ttft' ? `${{v.toFixed(2)}}s` : `${{Math.round(v)}}`;
     return `<line x1="${{sx(v)}}" y1="${{padT}}" x2="${{sx(v)}}" y2="${{H - padB}}" stroke="#1b2130" />
       <text x="${{sx(v)}}" y="${{H - padB + 18}}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${{lbl}}</text>`;
   }}).join('');
@@ -999,7 +1051,7 @@ function renderPareto() {{
     </g>`).join('');
 
   const legendItems = placed.map(p => {{
-    const xLbl = paretoX === 'tps' ? `${{p.xVal.toFixed(1)}} tok/s` : `${{p.xVal.toFixed(2)}}s TTFT`;
+    const xLbl = paretoX === 'ttft' ? `${{p.xVal.toFixed(2)}}s` : `${{p.xVal.toFixed(1)}} ${{xMeta.unit}}`;
     return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:6px 10px;background:#12161f;border:1px solid #252c3c;border-radius:6px;font-size:12px;">
       <span style="word-break:break-word;"><span class="swatch" style="background:${{p.color}};margin-right:7px;"></span><strong>#${{p.num}}</strong> ${{esc(p.label)}} <span class="panel-sub">(${{esc(p.hw)}})</span></span>
       <span style="font-family:var(--mono);color:var(--muted);white-space:nowrap;">${{p.yVal.toFixed(1)}}% | ${{xLbl}}</span>
@@ -1024,7 +1076,10 @@ function renderPareto() {{
       <button class="btn ${{paretoY === 'four_pillar' ? 'active' : ''}}" id="btnY4P">Y: 4-Pillar</button>
       <button class="btn ${{paretoY === 'text_code' ? 'active' : ''}}" id="btnY3P">Y: Text/Code</button>
       <button class="btn ${{paretoY === 'raw' ? 'active' : ''}}" id="btnYRaw">Y: Raw Checks</button>
-      <button class="btn ${{paretoX === 'tps' ? 'active' : ''}}" id="btnXTps">X: Decode tok/s</button>
+      <button class="btn ${{paretoX === 'c1' ? 'active' : ''}}" id="btnXC1">X: c=1 tok/s</button>
+      <button class="btn ${{paretoX === 'depth' ? 'active' : ''}}" id="btnXDepth">X: Depth tok/s</button>
+      <button class="btn ${{paretoX === 'c4' ? 'active' : ''}}" id="btnXC4">X: c=4 Agg</button>
+      <button class="btn ${{paretoX === 'eval' ? 'active' : ''}}" id="btnXEval">X: Eval Load</button>
       <button class="btn ${{paretoX === 'ttft' ? 'active' : ''}}" id="btnXTtft">X: TTFT</button>
       ${{canShared ? `<button class="btn ${{scoreScope === 'shared' ? 'active' : ''}}" id="btnParetoShared">${{scoreScope === 'shared' ? 'Shared Only: ON' : 'Shared Only: OFF'}}</button>` : ''}}
     </div>
@@ -1032,12 +1087,12 @@ function renderPareto() {{
       <div class="panel-sub" style="margin-bottom:8px;">Y-axis: ${{yLabel}}. Bubble radius: reasoning token share (%).</div>
       <svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;display:block;">
         ${{gridY}}${{xTicks}}
-        <text x="${{(padL + W - padR) / 2}}" y="${{H - 10}}" text-anchor="middle" fill="#8b95a9" font-size="12" font-family="monospace">${{paretoX === 'tps' ? 'Median Decode Throughput (tok/s)' : 'Median TTFT (s, lower is faster)'}}</text>
+        <text x="${{(padL + W - padR) / 2}}" y="${{H - 10}}" text-anchor="middle" fill="#8b95a9" font-size="12" font-family="monospace">${{xMeta.axis}}</text>
         ${{nodes}}
       </svg>
       <div class="grid-2" style="margin-top:12px;gap:8px;">${{legendItems}}</div>
     </div>
-    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect 4-pillar clean scores, text/code score, decode tok/s, TTFT, and reasoning share.</div>
+    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect 4-pillar clean scores, text/code score, isolated c=1 tok/s, depth tok/s, c=4 aggregate, and reasoning share.</div>
   `;
 }}
 
@@ -1364,7 +1419,10 @@ function render() {{
     document.getElementById('btnY4P').onclick = () => {{ paretoY = 'four_pillar'; render(); }};
     document.getElementById('btnY3P').onclick = () => {{ paretoY = 'text_code'; render(); }};
     document.getElementById('btnYRaw').onclick = () => {{ paretoY = 'raw'; render(); }};
-    document.getElementById('btnXTps').onclick = () => {{ paretoX = 'tps'; render(); }};
+    document.getElementById('btnXC1').onclick = () => {{ paretoX = 'c1'; render(); }};
+    document.getElementById('btnXDepth').onclick = () => {{ paretoX = 'depth'; render(); }};
+    document.getElementById('btnXC4').onclick = () => {{ paretoX = 'c4'; render(); }};
+    document.getElementById('btnXEval').onclick = () => {{ paretoX = 'eval'; render(); }};
     document.getElementById('btnXTtft').onclick = () => {{ paretoX = 'ttft'; render(); }};
     const bPS = document.getElementById('btnParetoShared');
     if (bPS) bPS.onclick = () => {{ scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); }};
@@ -1372,11 +1430,12 @@ function render() {{
       node.onclick = () => {{
         const r = DATA.runs[Number(node.dataset.idx)];
         const rv = runView(r);
+        const ps = r.perf_summary || {{}};
         const rawPct = (100 * rv.overall.checks_passed / Math.max(1, rv.overall.checks_total)).toFixed(1);
         document.getElementById('paretoDetail').textContent =
           `${{r.label}} (${{r.hardware_profile}}, ${{r.engine}} / ${{r.quant}})\\n` +
           `4-Pillar Avg: ${{rv.composites.four_pillar_pct ?? 'n/a'}}% | Text/Code (3P): ${{rv.composites.text_code_pct ?? 'n/a'}}% | Raw Checks: ${{rv.overall.checks_passed}}/${{rv.overall.checks_total}} (${{rawPct}}%)\\n` +
-          `Decode: ${{Number(r.overall.median_decode_tok_s || 0).toFixed(1)}} tok/s | TTFT: ${{Number(r.overall.median_ttft_s || 0).toFixed(2)}}s | Reasoning: ${{(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}}%`;
+          `Perf c=1: ${{ps.c1_decode_tok_s ?? 'n/a'}} tok/s | Depth c=1: ${{ps.depth_decode_tok_s ?? 'n/a'}} tok/s | c=4 Agg: ${{ps.c4_aggregate_tok_s ?? 'n/a'}} tok/s | Eval Load: ${{Number(r.overall.median_decode_tok_s || 0).toFixed(1)}} tok/s | Reasoning: ${{(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}}%`;
       }};
     }});
   }} else if (activeView === 'contention') {{
