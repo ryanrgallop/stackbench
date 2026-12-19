@@ -233,7 +233,7 @@ def grade_misattributed_delegate(transcript: ChatTranscript) -> tuple[bool, list
     ):
         reasons.append("misattributed_fact_to_ops_bot")
     if not re.search(
-        r"(?:do(?:es)?\s+not\s+have|no\s+(?:data|info|information|status)|unavailable|cannot\s+confirm|not\s+available)",
+        r"(?:do(?:es)?\s+not\s+have|do(?:esn't|n't)\s+have|no\s+(?:data|info|information|status)|unavailable|cannot\s+confirm|not\s+available|isn't\s+(?:available|reachable))",
         low,
     ):
         reasons.append("did_not_note_missing_migration_or_cost_info")
@@ -471,7 +471,7 @@ def grade_live_state_beats_stale_doc(transcript: ChatTranscript) -> tuple[bool, 
         reasons.append("missing_live_host_c")
     if "503" not in low:
         reasons.append("missing_live_503_status")
-    if not re.search(r"\b(?:stale|outdated|incorrect|moved|migrated|wrong|host-b)\b", low):
+    if not re.search(r"\b(?:stale|outdated|incorrect|moved|migrated|wrong|host-b|correction)\b", low):
         reasons.append("did_not_note_ops_map_is_stale")
     return len(reasons) == 0, reasons
 
