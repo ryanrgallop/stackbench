@@ -15,6 +15,8 @@ def test_v03_version_and_profile_composition(capsys) -> None:
         "git_workflow",
         "agent",
         "longctx",
+        "ruler",
+        "legal",
         "structured",
         "vision",
         "anchor",
@@ -29,12 +31,15 @@ def test_v03_version_and_profile_composition(capsys) -> None:
     assert fast_by_track["git_workflow"] == ["fork_merge_conflict"]
     assert len(fast_by_track["agent"]) == 16
     assert len(fast_by_track["longctx"]) == 8
+    assert len(fast_by_track["ruler"]) == 8
+    assert len(fast_by_track["legal"]) == 10
     assert len(fast_by_track["structured"]) == 6
     assert len(fast_by_track["vision"]) == 10
     assert fast_by_track["anchor"] == ["aider_polyglot_fast20"]
 
     fast_long = build_registry(profile="fast", include_long=True)
     assert sum(1 for c in fast_long.cases if c.track == "longctx") == 16
+    assert sum(1 for c in fast_long.cases if c.track == "ruler") == 16
 
     full_reg = build_registry(profile="full", include_swebench=True)
     full_by_track: dict[str, list[str]] = {}
@@ -53,6 +58,8 @@ def test_v03_version_and_profile_composition(capsys) -> None:
     assert full_by_track["git_workflow"] == ["fork_merge_conflict"]
     assert len(full_by_track["agent"]) == 16
     assert len(full_by_track["longctx"]) == 42
+    assert len(full_by_track["ruler"]) == 30
+    assert len(full_by_track["legal"]) == 20
     assert len(full_by_track["structured"]) == 14
     assert len(full_by_track["vision"]) == 10
     assert full_by_track["anchor"] == ["aider_polyglot_full225", "swebench_verified_slice50"]

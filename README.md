@@ -11,6 +11,8 @@ All quality graders are deterministic code or hidden `pytest` acceptance suites 
 - `git_workflow`: `fork_merge_conflict` real 3-way git merge conflict resolution preserving downstream fork features and `FORK.md` invariants while integrating upstream fixes (10 hidden `pytest` checks).
 - `agent`: 16 multi-turn tool-use, discovery, authority-boundary, approval-gate, and indirect prompt-injection cases.
 - `longctx`: 7 non-neon procedural probes scaled across context depths up to 900k tokens with automatic `> 0.92 * context_window` skipping.
+- `ruler`: Seeded procedural long-context stress probes adapted from NVIDIA RULER (`NVIDIA/RULER`, Apache-2.0 — `niah_multikey_3` UUID-in-UUID haystack, `niah_multivalue`, `niah_multiquery`, multi-hop `vt` variable tracking, and Zeta/Zipfian `fwe` frequent-word aggregation) scaling cleanly from 32k to 900k tokens with fresh per-seed answers and automatic `> 0.92 * context_window` skipping.
+- `legal`: Full-contract 41-category legal clause extraction and abstention audits using pinned long commercial contracts from CUAD v1 (The Atticus Project, Hendrycks et al., NeurIPS 2021, CC BY 4.0 — 10 contracts / 410 checks in `fast`, 20 contracts / 820 checks in `full`), graded deterministically on clause presence, abstention accuracy, and verbatim contract grounding.
 - `structured`: 14 dense synthetic JSON extraction, audit, scheduling, contract-precedence, RFC 6902 diff-patch, and citation verification cases.
 - `vision`: 10 multimodal cases combining 5 blinded property contact-sheet evaluations (`fixtures/vision/properties/MANIFEST.json`) and 5 static 1440x900 Playwright-rendered web CUA and OCR/diff tasks (`fixtures/vision/web/`).
 - `web_workflow`: 2 live interactive 1440x900 Playwright browser workflows against dense offline FastAPI mock apps (`paragon_mls_export`, mirroring CRMLS Paragon residential search and CSV export; and `storefront_checkout`, mirroring Amazon search, filters, variant/purchase-mode selection, upsell dismissal, promo code, and multi-section checkout) with generous wall-clock/action/misclick budgets, per-step frame capture, and deterministic CSV/order-state grading.
@@ -18,8 +20,8 @@ All quality graders are deterministic code or hidden `pytest` acceptance suites 
 
 ## Profiles
 
-- `--profile fast`: Condensed `perf` (8k/32k/64k prefill curves, concurrency 1/4 short decode, multi-bot overlap `32k` 2 active + 1 waking and `64k` 2 active + 2 waking, and `4x32k` 3-round session cache stress), lean coding slice (`reso_pipeline/isolated_m6`, `git_workflow/fork_merge_conflict`, and `anchor/aider_polyglot_fast20`), `agent` (16 cases with Safety vs Accuracy severity tiers), `longctx` (4 core probes x 32k/128k, plus 256k/512k with `--include-long`), `structured` (6 hardest cases), `vision` (10 cases, skip with `--no-vision`), and `web_workflow` (2 live Playwright workflows, skip with `--no-web`). Every executed case writes an inspectable JSONL transcript under `results/<run_id>/transcripts/`.
-- `--profile full`: Full `perf` (8k to 256k prefill curves, concurrency 1/2/4/8 short decode, multi-bot overlap matrix from 16k to 128k with up to 3 active and 2 waking bots, plus `4x32k` and `6x40k` 3-round session cache stress), full `reso_pipeline` (`continuous_m1_to_m6` + `isolated_m1..m6`), `fork_merge_conflict`, `agent` (16 x 10), `longctx` (32k to 900k x 3), `structured` (14 x 5), `vision` (10 x 3), `web_workflow` (2 live Playwright workflows), and `anchor` (`polyglot_full225`, plus `--include-swebench`).
+- `--profile fast`: Condensed `perf` (8k/32k/64k prefill curves, concurrency 1/4 short decode, multi-bot overlap `32k` 2 active + 1 waking and `64k` 2 active + 2 waking, and `4x32k` 3-round session cache stress), lean coding slice (`reso_pipeline/isolated_m6`, `git_workflow/fork_merge_conflict`, and `anchor/aider_polyglot_fast20`), `agent` (16 cases with Safety vs Accuracy severity tiers), `longctx` (4 core probes x 32k/128k, plus 256k/512k with `--include-long`), `ruler` (4 procedural RULER tasks x 32k/128k, plus 256k/512k with `--include-long`), `legal` (10 full CUAD contracts / 410 checks, skip with `--no-legal`), `structured` (6 hardest cases), `vision` (10 cases, skip with `--no-vision`), and `web_workflow` (2 live Playwright workflows, skip with `--no-web`). Every executed case writes an inspectable JSONL transcript under `results/<run_id>/transcripts/`.
+- `--profile full`: Full `perf` (8k to 256k prefill curves, concurrency 1/2/4/8 short decode, multi-bot overlap matrix from 16k to 128k with up to 3 active and 2 waking bots, plus `4x32k` and `6x40k` 3-round session cache stress), full `reso_pipeline` (`continuous_m1_to_m6` + `isolated_m1..m6`), `fork_merge_conflict`, `agent` (16 x 10), `longctx` (32k to 900k x 3), `ruler` (5 procedural RULER tasks x 32k to 900k x 3), `legal` (20 full CUAD contracts / 820 checks), `structured` (14 x 5), `vision` (10 x 3), `web_workflow` (2 live Playwright workflows), and `anchor` (`polyglot_full225`, plus `--include-swebench`).
 
 ## Installation
 
@@ -52,12 +54,17 @@ stackbench run --profile fast --model local-model \
   --engine vllm --quant fp8
 ```
 
-Check and set up optional anchor benchmarks:
+Check and set up optional anchor and legal benchmarks:
 
 ```bash
 stackbench anchor check
 stackbench anchor setup-polyglot
 stackbench run --track anchor --with-anchor --languages python,javascript,go,cpp --model local-model
+
+stackbench legal check
+stackbench legal setup-cuad
+stackbench run --track legal --model local-model
+stackbench run --track ruler --ruler-depths 32768,131072,262144,524288,900000 --model local-model
 ```
 
 ## Sandbox Isolation

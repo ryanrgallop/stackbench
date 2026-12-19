@@ -21,6 +21,8 @@ PROFILE_REPEATS: dict[str, dict[str, int]] = {
         "reso_pipeline": 1,
         "git_workflow": 1,
         "longctx": 1,
+        "ruler": 1,
+        "legal": 1,
         "agent": 3,
         "structured": 1,
         "vision": 1,
@@ -32,6 +34,8 @@ PROFILE_REPEATS: dict[str, dict[str, int]] = {
         "reso_pipeline": 1,
         "git_workflow": 1,
         "longctx": 3,
+        "ruler": 3,
+        "legal": 1,
         "agent": 10,
         "structured": 5,
         "vision": 3,
@@ -43,6 +47,8 @@ PROFILE_REPEATS: dict[str, dict[str, int]] = {
         "reso_pipeline": 3,
         "git_workflow": 3,
         "longctx": 20,
+        "ruler": 20,
+        "legal": 3,
         "agent": 20,
         "structured": 20,
         "vision": 20,
@@ -199,12 +205,12 @@ def run_benchmark(
                 fh.flush()
         return result
 
-    # Run perf jobs and deep-context (>=200k) longctx jobs sequentially to avoid KV-cache thrash/contention.
+    # Run perf jobs and deep-context (>=200k) longctx/ruler jobs sequentially to avoid KV-cache thrash/contention.
     sequential_jobs = [
         j
         for j in jobs
         if j.case.track == "perf"
-        or (j.case.track == "longctx" and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
+        or (j.case.track in {"longctx", "ruler"} and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
     ]
     seq_keys = {j.key for j in sequential_jobs}
     other_jobs = [j for j in jobs if j.key not in seq_keys]

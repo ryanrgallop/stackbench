@@ -8,9 +8,11 @@ from stackbench.packs import Case, MilestoneSuite, TaskPack, load_pack_dir
 from stackbench.tracks.agent import build_agent_cases
 from stackbench.tracks.anchor import build_anchor_cases
 from stackbench.tracks.git_workflow import build_git_workflow_cases
+from stackbench.tracks.legal import build_legal_cases
 from stackbench.tracks.longctx import build_longctx_cases
 from stackbench.tracks.perf import build_perf_cases
 from stackbench.tracks.reso_pipeline.orchestrator import build_reso_cases
+from stackbench.tracks.ruler import build_ruler_cases
 from stackbench.tracks.structured import build_structured_cases
 from stackbench.tracks.vision import build_vision_cases
 from stackbench.tracks.web_workflow import build_web_workflow_cases
@@ -51,10 +53,12 @@ def build_registry(
     perf_contexts: list[int] | None = None,
     perf_concurrencies: list[int] | None = None,
     longctx_depths: list[int] | None = None,
+    ruler_depths: list[int] | None = None,
     include_long: bool = False,
     reso_mode: str | None = None,
     include_vision: bool = True,
     include_web_workflow: bool = True,
+    include_legal: bool = True,
     with_anchor: bool = False,
     include_swebench: bool = False,
     anchor_languages: list[str] | None = None,
@@ -71,6 +75,15 @@ def build_registry(
     reg.cases.extend(build_git_workflow_cases())
     reg.cases.extend(build_agent_cases())
     reg.cases.extend(build_longctx_cases(profile=profile, depths=longctx_depths, include_long=include_long))
+    reg.cases.extend(
+        build_ruler_cases(
+            profile=profile,
+            depths=ruler_depths if ruler_depths is not None else longctx_depths,
+            include_long=include_long,
+        )
+    )
+    if include_legal:
+        reg.cases.extend(build_legal_cases(profile=profile))
     reg.cases.extend(build_structured_cases(profile=profile))
     if include_vision:
         reg.cases.extend(build_vision_cases())

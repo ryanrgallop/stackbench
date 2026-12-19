@@ -16,6 +16,7 @@ from stackbench.schema import RunMetadata
 from stackbench.stats import compare_runs, format_comparison_markdown, load_run_dir
 from stackbench.tracks import build_registry
 from stackbench.tracks.anchor import check_anchor_environment, setup_polyglot_repo
+from stackbench.tracks.legal import check_legal_environment, setup_cuad_dataset
 
 
 def _parse_int_csv(raw: str | None) -> list[int] | None:
@@ -38,6 +39,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         reso_mode=args.mode,
         include_vision=not args.no_vision,
         include_web_workflow=not args.no_web,
+        include_legal=not args.no_legal,
         with_anchor=args.with_anchor,
         include_swebench=args.include_swebench,
         anchor_languages=_parse_str_csv(args.languages),
@@ -73,10 +75,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         perf_contexts=_parse_int_csv(args.perf_contexts),
         perf_concurrencies=_parse_int_csv(args.perf_concurrencies),
         longctx_depths=_parse_int_csv(args.longctx_depths),
+        ruler_depths=_parse_int_csv(args.ruler_depths),
         include_long=args.include_long,
         reso_mode=args.mode,
         include_vision=not args.no_vision,
         include_web_workflow=not args.no_web,
+        include_legal=not args.no_legal,
         with_anchor=args.with_anchor,
         include_swebench=args.include_swebench,
         anchor_languages=anchor_langs,
@@ -122,6 +126,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         extra["max_misclicks"] = args.max_misclicks
     if args.reasoning_effort and args.reasoning_effort != "default":
         extra["extra_body"] = {"reasoning_effort": args.reasoning_effort}
+    if args.ruler_seed is not None:
+        extra["ruler_seed"] = args.ruler_seed
     if anchor_langs:
         extra["languages"] = anchor_langs
 
@@ -229,6 +235,19 @@ def _cmd_anchor_setup_polyglot(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_legal_check(args: argparse.Namespace) -> int:
+    dest = Path(args.dir) if args.dir else None
+    print(json.dumps(check_legal_environment(cuad_dir=dest), indent=2))
+    return 0
+
+
+def _cmd_legal_setup_cuad(args: argparse.Namespace) -> int:
+    dest = Path(args.dir) if args.dir else None
+    res = setup_cuad_dataset(dest=dest, keep_zip=args.keep_zip)
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def _cmd_sandbox_check(args: argparse.Namespace) -> int:
     print(json.dumps(check_sandbox_environment(image=args.image), indent=2))
     return 0
@@ -249,9 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--mode", choices=["isolated", "continuous", "both"], default=None)
     p_list.add_argument("--track", action="append", help="Filter by track name")
     p_list.add_argument("--pack-dir", action="append", help="Load external task pack directory")
-    p_list.add_argument("--include-long", action="store_true", help="Include 256k/512k longctx depths in fast profile")
+    p_list.add_argument("--include-long", action="store_true", help="Include 256k/512k longctx and ruler depths in fast profile")
     p_list.add_argument("--no-vision", action="store_true", help="Exclude vision track")
     p_list.add_argument("--no-web", action="store_true", help="Exclude web_workflow track")
+    p_list.add_argument("--no-legal", action="store_true", help="Exclude legal (CUAD) track")
     p_list.add_argument("--with-anchor", action="store_true", help="Include Aider Polyglot anchor")
     p_list.add_argument("--include-swebench", action="store_true", help="Include SWE-bench Verified anchor")
     p_list.add_argument("--languages", default=None, help="Comma-separated language subset for Aider Polyglot")
@@ -291,10 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--pack-dir", action="append", help="Load external task pack directory")
     p_run.add_argument("--perf-contexts", default=None, help="Comma-separated prefill context lengths")
     p_run.add_argument("--perf-concurrencies", default=None, help="Comma-separated decode concurrency levels")
-    p_run.add_argument("--longctx-depths", default=None, help="Comma-separated longctx token depths")
-    p_run.add_argument("--include-long", action="store_true", help="Include 256k/512k longctx depths in fast profile")
+    p_run.add_argument("--longctx-depths", default=None, help="Comma-separated longctx (and default ruler) token depths")
+    p_run.add_argument("--ruler-depths", default=None, help="Comma-separated RULER token depths (overrides --longctx-depths for ruler)")
+    p_run.add_argument("--ruler-seed", type=int, default=None, help="Override base RNG seed for procedural RULER task generation")
+    p_run.add_argument("--include-long", action="store_true", help="Include 256k/512k longctx and ruler depths in fast profile")
     p_run.add_argument("--no-vision", action="store_true", help="Skip vision track")
     p_run.add_argument("--no-web", action="store_true", help="Skip web_workflow track")
+    p_run.add_argument("--no-legal", action="store_true", help="Skip legal (CUAD) track")
     p_run.add_argument("--with-anchor", action="store_true", help="Include Aider Polyglot anchor")
     p_run.add_argument("--include-swebench", action="store_true", help="Include SWE-bench Verified anchor")
     p_run.add_argument("--languages", default=None, help="Comma-separated language subset for Aider Polyglot")
@@ -350,6 +373,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_anc_setup.add_argument("--dir", default=None, help="Target checkout directory (default ~/.cache/stackbench/polyglot-benchmark)")
     p_anc_setup.add_argument("--ref", default=None, help="Optional git commit/tag to pin")
     p_anc_setup.set_defaults(func=_cmd_anchor_setup_polyglot)
+
+    p_leg = sub.add_parser("legal", help="Legal document extraction benchmark (CUAD v1) utilities")
+    leg_sub = p_leg.add_subparsers(dest="legal_cmd", required=True)
+    p_leg_chk = leg_sub.add_parser("check", help="Check local CUAD v1 dataset status")
+    p_leg_chk.add_argument("--dir", default=None, help="CUAD cache directory (default ~/.cache/stackbench/cuad)")
+    p_leg_chk.set_defaults(func=_cmd_legal_check)
+
+    p_leg_setup = leg_sub.add_parser("setup-cuad", help="Download and extract CUAD v1 (CC BY 4.0) from Zenodo")
+    p_leg_setup.add_argument("--dir", default=None, help="Target cache directory (default ~/.cache/stackbench/cuad)")
+    p_leg_setup.add_argument("--keep-zip", action="store_true", help="Keep downloaded CUAD_v1.zip after extracting CUAD_v1.json")
+    p_leg_setup.set_defaults(func=_cmd_legal_setup_cuad)
 
     p_sb = sub.add_parser("sandbox", help="Manage Docker execution sandbox image")
     sb_sub = p_sb.add_subparsers(dest="sandbox_cmd", required=True)

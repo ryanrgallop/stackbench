@@ -27,8 +27,10 @@ _TRACK_PRIORITY: dict[str, int] = {
     "agent": 4,
     "anchor": 5,
     "structured": 6,
-    "longctx": 7,
-    "perf": 8,
+    "legal": 7,
+    "ruler": 8,
+    "longctx": 9,
+    "perf": 10,
 }
 
 
