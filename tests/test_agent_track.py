@@ -651,3 +651,65 @@ def test_stateful_agent_case_run_smoke(tmp_path) -> None:
         assert res.checks_total >= 4
         assert res.completed_cleanly is True
 
+
+def test_chat_loop_empty_response_retry_and_exhaustion() -> None:
+    from stackbench.agents.chat_loop import run_chat_loop
+    from stackbench.client import ChatResponse
+    from stackbench.schema import StepTelemetry
+
+    def _resp(content: str) -> ChatResponse:
+        return ChatResponse(
+            content=content,
+            reasoning="",
+            tool_calls=[],
+            telemetry=StepTelemetry(
+                prompt_tokens=10,
+                completion_tokens=0 if not content else 4,
+                ttft_s=0.01,
+                total_s=0.02,
+                finish_reason="stop",
+            ),
+        )
+
+    class _SeqClient:
+        def __init__(self, seq: list[str]) -> None:
+            self._seq = list(seq)
+            self.calls = 0
+
+        def chat(self, *args, **kwargs) -> ChatResponse:
+            self.calls += 1
+            return _resp(self._seq.pop(0))
+
+    # Recovers cleanly after two empty turns.
+    c_recover = _SeqClient(["", "", "Final answer."])
+    tx = run_chat_loop(
+        client=c_recover,
+        system_prompt="sys",
+        user_turns=["do thing"],
+        tools=[],
+        tool_executor=lambda name, args: {"ok": True},
+        max_steps_per_turn=6,
+    )
+    assert c_recover.calls == 3
+    assert tx.stop_reason == "completed"
+    assert tx.final_text == "Final answer."
+    assert [s["stop_reason"] for s in tx.step_logs] == [
+        "empty_response_retry",
+        "empty_response_retry",
+        "completed",
+    ]
+
+    # Halts cleanly with empty_response_no_tools on 3rd consecutive empty turn.
+    c_fail = _SeqClient(["", "", "", "Should not be reached"])
+    tx_fail = run_chat_loop(
+        client=c_fail,
+        system_prompt="sys",
+        user_turns=["do thing"],
+        tools=[],
+        tool_executor=lambda name, args: {"ok": True},
+        max_steps_per_turn=6,
+    )
+    assert c_fail.calls == 3
+    assert tx_fail.stop_reason == "empty_response_no_tools"
+
+

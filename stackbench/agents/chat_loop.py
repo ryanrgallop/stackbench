@@ -88,6 +88,8 @@ def run_chat_loop(
         messages.append({"role": "user", "content": user_text})
         turn_rec = TurnRecord(turn=turn_idx, user_prompt=user_text, assistant_text="")
         turn_steps = 0
+        consecutive_empty_turns = 0
+        max_empty_turn_retries = 2
 
         while True:
             if wall_timeout_s > 0 and time.perf_counter() - t0 >= wall_timeout_s:
@@ -163,14 +165,22 @@ def run_chat_loop(
             if not resp.tool_calls or tool_executor is None:
                 turn_rec.assistant_text = resp.content
                 fr = (tel.finish_reason or "").strip().lower()
+                step_stop = transcript.stop_reason
                 if fr == "wall_timeout":
-                    transcript.stop_reason = "wall_timeout"
+                    step_stop = "wall_timeout"
                 elif fr == "stream_eof_incomplete":
-                    transcript.stop_reason = "stream_eof_incomplete"
+                    step_stop = "stream_eof_incomplete"
                 elif fr == "length":
-                    transcript.stop_reason = "truncated_length"
+                    step_stop = "truncated_length"
                 elif not resp.content.strip():
-                    transcript.stop_reason = "empty_response_no_tools"
+                    step_stop = "empty_response_no_tools"
+                will_retry_empty = (
+                    step_stop == "empty_response_no_tools"
+                    and consecutive_empty_turns < max_empty_turn_retries
+                    and turn_steps < max_steps_per_turn
+                )
+                if not will_retry_empty:
+                    transcript.stop_reason = step_stop
                 transcript.step_logs.append(
                     {
                         "turn": turn_idx,
@@ -188,10 +198,24 @@ def run_chat_loop(
                         "completion_tokens": tel.completion_tokens,
                         "reasoning_tokens": tel.reasoning_tokens,
                         "visible_tokens": tel.visible_tokens,
-                        "stop_reason": transcript.stop_reason,
+                        "stop_reason": "empty_response_retry" if will_retry_empty else step_stop,
                     }
                 )
+                if will_retry_empty:
+                    consecutive_empty_turns += 1
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous turn produced no text and no valid tool call (often caused by "
+                                "malformed tool-call JSON). Retry with a valid tool call or provide your final answer."
+                            ),
+                        }
+                    )
+                    continue
                 break
+
+            consecutive_empty_turns = 0
 
             step_tool_logs: list[dict[str, Any]] = []
             for tc in resp.tool_calls:

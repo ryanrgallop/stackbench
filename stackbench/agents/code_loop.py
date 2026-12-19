@@ -574,6 +574,8 @@ def run_code_loop(
     stop_reason = "completed"
     last_call_sig: tuple[str, str, str] | None = None
     repeat_streak = 0
+    consecutive_empty_turns = 0
+    max_empty_turn_retries = 2
     ctx_fields = dict(transcript_context or {})
     _append_transcript_step(
         transcript_path,
@@ -676,6 +678,11 @@ def run_code_loop(
         if not resp.tool_calls:
             final_message = resp.content
             stop_reason = _classify_no_tool_stop(tel.finish_reason, resp.content)
+            will_retry_empty = (
+                stop_reason == "empty_response_no_tools"
+                and consecutive_empty_turns < max_empty_turn_retries
+                and steps < max_steps
+            )
             _append_transcript_step(
                 transcript_path,
                 {
@@ -694,10 +701,24 @@ def run_code_loop(
                     "finish_reason": tel.finish_reason,
                     "assistant_text": resp.content,
                     "tool_calls": [],
-                    "stop_reason": stop_reason,
+                    "stop_reason": "empty_response_retry" if will_retry_empty else stop_reason,
                 },
             )
+            if will_retry_empty:
+                consecutive_empty_turns += 1
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous turn produced no text and no valid tool call (often caused by "
+                            "malformed tool-call JSON). Continue with a valid tool call or provide your final answer."
+                        ),
+                    }
+                )
+                continue
             break
+
+        consecutive_empty_turns = 0
 
         step_tool_records: list[dict[str, Any]] = []
         loop_tripped = False

@@ -523,6 +523,8 @@ def run_browser_workflow(
             },
         ]
         prev_hash = init_hash
+        consecutive_empty_turns = 0
+        max_empty_turn_retries = 2
 
         try:
             while True:
@@ -620,6 +622,11 @@ def run_browser_workflow(
                     else:
                         stop_reason = "completed"
                     cur_state = page.evaluate(_STATE_JS)
+                    will_retry_empty = (
+                        stop_reason == "empty_response_no_tools"
+                        and consecutive_empty_turns < max_empty_turn_retries
+                        and steps < max_steps
+                    )
                     append_transcript_record(
                         transcript_path,
                         {
@@ -640,10 +647,25 @@ def run_browser_workflow(
                             "misclicks_total": misclicks,
                             "page_state": cur_state,
                             "image_paths": [frame_paths[-1]] if frame_paths else [],
-                            "stop_reason": stop_reason,
+                            "stop_reason": "empty_response_retry" if will_retry_empty else stop_reason,
                         },
                     )
+                    if will_retry_empty:
+                        consecutive_empty_turns += 1
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Your previous turn produced no valid tool call (often caused by "
+                                    "malformed JSON arguments). Retry your action with a valid browser "
+                                    "tool call and well-formed JSON, or call done() if complete."
+                                ),
+                            }
+                        )
+                        continue
                     break
+
+                consecutive_empty_turns = 0
 
                 done_called = False
                 step_tool_records: list[dict[str, Any]] = []
