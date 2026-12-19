@@ -1188,10 +1188,10 @@ function renderMemory(forcedY) {{
     <text x="${{sx(t)}}" y="${{padT - 8}}" text-anchor="middle" fill="#64748b" font-size="10.5" font-family="monospace">${{t}} GB</text>
   `).join('');
 
-  const xAxisTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {{
-    const v = Math.round(minX + (maxX - minX) * f);
-    return `<text x="${{sx(v)}}" y="${{H - padB + 18}}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${{v}} GB</text>`;
-  }}).join('');
+  const xStep = maxX <= 96 ? 16 : (maxX <= 192 ? 32 : (maxX <= 320 ? 64 : 128));
+  const xTickVals = [];
+  for (let v = 0; v <= maxX; v += xStep) xTickVals.push(v);
+  const xAxisTicks = xTickVals.map(v => `<text x="${{sx(v)}}" y="${{H - padB + 18}}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${{v}} GB</text>`).join('');
 
   const nodes = pts.map(p => {{
     const cx = sx(p.xBase);
