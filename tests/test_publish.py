@@ -153,7 +153,8 @@ def test_publish_bundle_and_cli(tmp_path: Path, capsys) -> None:
     assert find_leak_violations(bundle["charts_json"]) == []
     assert find_leak_violations(bundle["report_html"]) == []
     assert "StackBench Report" in bundle["report_html"]
-    assert "Track Macro" in bundle["report_html"]
+    assert "4-Pillar Avg" in bundle["report_html"]
+    assert "Capability Pillars (Clean Checks)" in bundle["markdown"]
     assert "model-a" in bundle["markdown"]
     assert len(bundle["charts"]["runs"]) == 2
     assert bundle["charts"]["runs"][0]["perf"]["prefill"][0]["cache_speedup"] == 5.0

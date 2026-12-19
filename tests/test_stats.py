@@ -214,3 +214,101 @@ def test_compare_runs_includes_overlap_and_sessions_tables() -> None:
     assert "Perf Multi-Bot Session Cache" in md
     assert "2/8" in md
     assert "0/8" in md
+
+
+def test_clean_check_gating_capability_pillars_and_shared_cases() -> None:
+    from stackbench.stats import filter_shared_case_records
+
+    rec_a = [
+        {
+            "track": "reso_pipeline",
+            "case_id": "isolated_m6",
+            "status": "fail",
+            "passed": False,
+            "completed_cleanly": False,
+            "stop_reason": "step_budget_exceeded",
+            "checks_passed": 10,
+            "checks_total": 10,
+            "telemetry": {},
+        },
+        {
+            "track": "structured",
+            "case_id": "audit",
+            "status": "pass",
+            "passed": True,
+            "completed_cleanly": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "telemetry": {},
+        },
+        {
+            "track": "vision",
+            "case_id": "cua1",
+            "status": "pass",
+            "passed": True,
+            "completed_cleanly": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "telemetry": {},
+        },
+        {
+            "track": "anchor",
+            "case_id": "extra_only_in_a",
+            "status": "pass",
+            "passed": True,
+            "completed_cleanly": True,
+            "checks_passed": 20,
+            "checks_total": 20,
+            "telemetry": {},
+        },
+    ]
+    rec_b = [
+        {
+            "track": "reso_pipeline",
+            "case_id": "isolated_m6",
+            "status": "pass",
+            "passed": True,
+            "completed_cleanly": True,
+            "checks_passed": 10,
+            "checks_total": 10,
+            "telemetry": {},
+        },
+        {
+            "track": "structured",
+            "case_id": "audit",
+            "status": "pass",
+            "passed": True,
+            "completed_cleanly": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "telemetry": {},
+        },
+        {
+            "track": "vision",
+            "case_id": "cua1",
+            "status": "fail",
+            "passed": False,
+            "completed_cleanly": True,
+            "checks_passed": 0,
+            "checks_total": 1,
+            "telemetry": {},
+        },
+    ]
+
+    sum_a = summarize_records(rec_a)
+    # Non-clean stop on reso_pipeline gets 0 clean checks even though raw partial checks were 10/10.
+    assert sum_a["tracks"]["reso_pipeline"]["checks_passed"] == 10
+    assert sum_a["tracks"]["reso_pipeline"]["clean_checks_passed"] == 0
+    assert sum_a["tracks"]["reso_pipeline"]["unclean_count"] == 1
+    assert sum_a["pillars"]["coding"]["score_pct"] == 50.0  # mean(0% reso_pipeline, 100% anchor)
+    assert sum_a["pillars"]["data_ctx"]["score_pct"] == 100.0
+    assert sum_a["pillars"]["vision_gui"]["score_pct"] == 100.0
+
+    filtered, smeta = filter_shared_case_records([rec_a, rec_b])
+    assert smeta == {"shared_cases": 3, "union_cases": 4, "mismatched": True}
+    sum_a_shared = summarize_records(filtered[0])
+    sum_b_shared = summarize_records(filtered[1])
+    assert sum_a_shared["pillars"]["coding"]["score_pct"] == 0.0
+    assert sum_b_shared["pillars"]["coding"]["score_pct"] == 100.0
+    assert sum_b_shared["composites"]["text_code_pct"] == 100.0
+    assert sum_a_shared["composites"]["text_code_pct"] == 50.0

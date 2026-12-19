@@ -138,6 +138,8 @@ def extract_report_details(
     run_dirs: list[Path | str],
     entries: list[dict[str, Any]],
     records_by_run: list[list[dict[str, Any]]],
+    *,
+    shared_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build sanitized payload for report.html: heatmap, Pareto, contention, universal swimlane, RULER, and CUAD."""
     from stackbench.replay import _build_run_case_payload
@@ -152,6 +154,7 @@ def extract_report_details(
         rdir = Path(rdir_raw)
         meta = entry["meta"]
         summary = entry["summary"]
+        shared = entry.get("shared_summary")
         weights = str(meta.get("weights") or "").strip()
         label = (
             weights
@@ -159,40 +162,23 @@ def extract_report_details(
             else str(meta.get("model") or meta.get("run_id") or f"run_{idx + 1}")
         )
 
-        # Compute track macro average (equal weight per scored non-perf track) and track non-clean failure flags.
-        track_pcts: list[float] = []
-        track_unclean: dict[str, int] = {}
-        for rec in recs:
-            t = str(rec.get("track") or "")
-            if t == "perf" or rec.get("status") not in ("pass", "fail"):
-                continue
-            if rec.get("completed_cleanly") is False or (
-                rec.get("stop_reason") and rec.get("stop_reason") not in ("completed", "stop", None)
-            ):
-                track_unclean[t] = track_unclean.get(t, 0) + 1
-
-        for tname, tstat in (summary.get("tracks") or {}).items():
-            if tname == "perf":
-                continue
-            ct = int(tstat.get("checks_total") or 0)
-            cp = int(tstat.get("checks_passed") or 0)
-            if ct > 0:
-                track_pcts.append(100.0 * cp / float(ct))
-        macro_avg = round(sum(track_pcts) / float(len(track_pcts)), 2) if track_pcts else None
-
         runs_out.append(
             {
                 "run_id": meta.get("run_id"),
                 "label": label,
                 "model": meta.get("model"),
-                "hardware_profile": meta.get("hardware_profile"),
-                "engine": meta.get("engine"),
-                "quant": meta.get("quant"),
+                "hardware_profile": meta.get("hardware_profile") or "unspecified",
+                "engine": meta.get("engine") or "unspecified",
+                "quant": meta.get("quant") or "unspecified",
                 "reasoning_effort": meta.get("reasoning_effort", "default"),
                 "overall": summary["overall"],
-                "macro_avg_pct": macro_avg,
                 "tracks": summary["tracks"],
-                "track_unclean": track_unclean,
+                "pillars": summary.get("pillars") or {},
+                "composites": summary.get("composites") or {},
+                "shared_overall": (shared["overall"] if shared else None),
+                "shared_tracks": (shared["tracks"] if shared else None),
+                "shared_pillars": (shared.get("pillars") if shared else None),
+                "shared_composites": (shared.get("composites") if shared else None),
                 "agent_severity": summary.get("agent_severity") or {},
                 "perf": entry["perf"],
             }
@@ -377,6 +363,7 @@ def extract_report_details(
     return sanitize_obj(
         {
             "runs": runs_out,
+            "shared_meta": shared_meta or {"shared_cases": 0, "union_cases": 0, "mismatched": False},
             "swimlane_cases": ordered_swim,
             "ruler": {
                 "curves": ruler_curves,
@@ -629,6 +616,24 @@ def render_report_html(report_data: dict[str, Any]) -> str:
     overflow: hidden;
   }}
   .bar-inner {{ height: 100%; border-radius: 4px; }}
+  .hw-group-hdr {{
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--blue);
+    border-bottom: 1px solid #1e2536;
+    padding-bottom: 3px;
+    margin: 10px 0 8px;
+  }}
+  .hw-group-hdr:first-of-type {{ margin-top: 2px; }}
+  .banner {{
+    background: #1a2030;
+    border: 1px solid #2e384f;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: #cbd5e1;
+    margin-bottom: 12px;
+  }}
   .legend {{
     display: flex;
     flex-wrap: wrap;
@@ -777,9 +782,12 @@ let activeView = params.get('view') || 'heatmap';
 let activeAspect = (params.get('aspect') || 'full').replace(':', 'x');
 if (params.get('card') === '1') document.body.classList.add('card-mode');
 
-let sortCol = 'macro';
+let sortCol = 'four_pillar';
+let scoreScope = 'all';
+let heatmapMode = 'pillars';
+let hwFilter = 'all';
 let paretoX = 'tps';
-let paretoY = 'macro';
+let paretoY = 'four_pillar';
 let swimCaseIdx = 0;
 let swimTrackFilter = 'all';
 let swimTimer = null;
@@ -789,6 +797,27 @@ let legalModelIdx = 0;
 let legalSelectedCat = null;
 
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+function runView(r) {{
+  if (scoreScope === 'shared' && r.shared_overall) {{
+    return {{
+      overall: r.shared_overall,
+      tracks: r.shared_tracks || {{}},
+      pillars: r.shared_pillars || {{}},
+      composites: r.shared_composites || {{}},
+    }};
+  }}
+  return {{
+    overall: r.overall || {{}},
+    tracks: r.tracks || {{}},
+    pillars: r.pillars || {{}},
+    composites: r.composites || {{}},
+  }};
+}}
+
+function uniqueHardware() {{
+  return [...new Set((DATA.runs || []).map(r => r.hardware_profile || 'unspecified'))];
+}}
 
 function heatStyle(pct) {{
   if (pct === null || pct === undefined) return 'background:#161b26;color:#64748b;';
@@ -805,39 +834,79 @@ function stopSwim() {{
 
 function renderHeatmap() {{
   const runs = [...(DATA.runs || [])];
+  const sm = DATA.shared_meta || {{ shared_cases: 0, union_cases: 0, mismatched: false }};
+  const canShared = runs.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
+  const pillarCols = [
+    ['four_pillar', '4-Pillar Avg'],
+    ['text_code', 'Text/Code (3P)'],
+    ['pil:coding', 'Coding'],
+    ['pil:data_ctx', 'Data & Ctx'],
+    ['pil:agent', 'Agent'],
+    ['pil:vision_gui', 'Vision & GUI'],
+  ];
+
   const order = ['reso_pipeline', 'git_workflow', 'anchor', 'agent', 'ruler', 'legal', 'structured', 'vision', 'web_workflow', 'longctx'];
-  const extraTracks = [...new Set(runs.flatMap(r => Object.keys(r.tracks || {{}})))].filter(t => t !== 'perf' && !order.includes(t)).sort();
-  const presentTracks = [...order, ...extraTracks].filter(t => runs.some(r => r.tracks && r.tracks[t] && r.tracks[t].checks_total > 0));
+  const extraTracks = [...new Set(runs.flatMap(r => Object.keys(runView(r).tracks || {{}})))].filter(t => t !== 'perf' && !order.includes(t)).sort();
+  const presentTracks = [...order, ...extraTracks].filter(t => runs.some(r => {{
+    const g = (runView(r).tracks || {{}})[t];
+    return g && g.checks_total > 0;
+  }}));
+  const trackCols = [['four_pillar', '4-Pillar Avg'], ['text_code', 'Text/Code (3P)'], ...presentTracks.map(t => ['trk:' + t, t])];
+  const cols = heatmapMode === 'pillars' ? pillarCols : trackCols;
 
   const valFor = (r, key) => {{
-    if (key === 'macro') return typeof r.macro_avg_pct === 'number' ? r.macro_avg_pct : -1;
-    const g = key === 'overall' ? r.overall : (r.tracks || {{}})[key];
-    if (!g || !g.checks_total) return -1;
-    return (100 * g.checks_passed) / g.checks_total;
+    const rv = runView(r);
+    if (key === 'four_pillar') return typeof rv.composites.four_pillar_pct === 'number' ? rv.composites.four_pillar_pct : -1;
+    if (key === 'text_code') return typeof rv.composites.text_code_pct === 'number' ? rv.composites.text_code_pct : -1;
+    if (key.startsWith('pil:')) {{
+      const p = (rv.pillars || {{}})[key.slice(4)];
+      return p && typeof p.score_pct === 'number' ? p.score_pct : -1;
+    }}
+    if (key.startsWith('trk:')) {{
+      const g = (rv.tracks || {{}})[key.slice(4)];
+      if (!g || !g.checks_total) return -1;
+      const rate = typeof g.clean_checks_pass_rate === 'number' ? g.clean_checks_pass_rate : (g.checks_passed / g.checks_total);
+      return 100 * rate;
+    }}
+    return -1;
   }};
   runs.sort((a, b) => valFor(b, sortCol) - valFor(a, sortCol));
 
-  const cols = [['macro', 'Track Macro'], ['overall', 'Raw Checks'], ...presentTracks.map(t => [t, t])];
   const headHtml = cols.map(([k, lbl]) =>
     `<th data-sort="${{k}}">${{esc(lbl)}}${{sortCol === k ? ' v' : ''}}</th>`
   ).join('');
 
   const rowsHtml = runs.map((r, idx) => {{
+    const rv = runView(r);
     const cells = cols.map(([k]) => {{
-      if (k === 'macro') {{
-        const v = r.macro_avg_pct;
+      if (k === 'four_pillar' || k === 'text_code') {{
+        const v = k === 'four_pillar' ? rv.composites.four_pillar_pct : rv.composites.text_code_pct;
         if (typeof v !== 'number') return `<td><span class="cell-pill" style="${{heatStyle(null)}}">n/a</span></td>`;
-        return `<td title="Equal weight across all scored non-perf tracks"><span class="cell-pill" style="${{heatStyle(v)}}">${{v.toFixed(1)}}%</span></td>`;
+        const tip = k === 'four_pillar' ? 'Equal weight across scored capability pillars (clean checks)' : 'Equal weight across Coding, Data & Ctx, and Agent (clean checks)';
+        return `<td title="${{esc(tip)}}"><span class="cell-pill" style="${{heatStyle(v)}}">${{v.toFixed(1)}}%</span></td>`;
       }}
-      const g = k === 'overall' ? r.overall : (r.tracks || {{}})[k];
+      if (k.startsWith('pil:')) {{
+        const p = (rv.pillars || {{}})[k.slice(4)];
+        if (!p) return `<td><span class="cell-pill" style="${{heatStyle(null)}}">n/a</span></td>`;
+        const star = Number(p.unclean_count || 0) > 0 ? '*' : '';
+        const partialNote = p.raw_checks_passed !== p.clean_checks_passed
+          ? ` | raw partial: ${{p.raw_checks_passed}}/${{p.checks_total}} (${{p.unclean_count}} non-clean stop)`
+          : '';
+        const tip = `Tracks: ${{(p.tracks || []).join(', ')}} | clean checks: ${{p.clean_checks_passed}}/${{p.checks_total}}${{partialNote}}`;
+        return `<td title="${{esc(tip)}}"><span class="cell-pill" style="${{heatStyle(p.score_pct)}}">${{p.score_pct.toFixed(1)}}%${{star}}</span></td>`;
+      }}
+      const tname = k.slice(4);
+      const g = (rv.tracks || {{}})[tname];
       if (!g || !g.checks_total) return `<td><span class="cell-pill" style="${{heatStyle(null)}}">n/a</span></td>`;
-      const pct = (100 * g.checks_passed) / g.checks_total;
-      const unclean = k === 'overall'
-        ? Object.values(r.track_unclean || {{}}).reduce((a, b) => a + b, 0)
-        : Number((r.track_unclean || {{}})[k] || 0);
+      const cleanCp = typeof g.clean_checks_passed === 'number' ? g.clean_checks_passed : g.checks_passed;
+      const pct = (100 * cleanCp) / g.checks_total;
+      const unclean = Number(g.unclean_count || 0);
       const star = unclean > 0 ? '*' : '';
-      const tip = `${{g.checks_passed}}/${{g.checks_total}} checks | ${{g.passed}}/${{g.total_scored}} cases` + (unclean > 0 ? ` | ${{unclean}} non-clean stop (budget/error)` : '');
-      return `<td title="${{esc(tip)}}"><span class="cell-pill" style="${{heatStyle(pct)}}">${{pct.toFixed(0)}}% (${{g.checks_passed}}/${{g.checks_total}})${{star}}</span></td>`;
+      const rawNote = unclean > 0 ? ` (${{g.checks_passed}}/${{g.checks_total}} partial)` : ` (${{cleanCp}}/${{g.checks_total}})`;
+      const tip = `Clean checks: ${{cleanCp}}/${{g.checks_total}} | Raw partial checks: ${{g.checks_passed}}/${{g.checks_total}} | Clean stops: ${{g.clean_completions}}/${{g.total_scored}}`;
+      return `<td title="${{esc(tip)}}"><span class="cell-pill" style="${{heatStyle(pct)}}">${{pct.toFixed(0)}}%${{rawNote}}${{star}}</span></td>`;
     }}).join('');
     const tps = typeof r.overall.median_decode_tok_s === 'number' ? `${{r.overall.median_decode_tok_s.toFixed(1)}} tok/s` : 'n/a';
     return `<tr>
@@ -849,10 +918,21 @@ function renderHeatmap() {{
     </tr>`;
   }}).join('');
 
+  const mismatchBanner = sm.mismatched && runs.length >= 2
+    ? `<div class="banner">Case sets differ across runs (${{sm.shared_cases}} shared cases out of ${{sm.union_cases}} unique). ${{scoreScope === 'shared' ? 'Showing strict shared-case intersection only.' : 'Switch to Shared Cases Only for strict apples-to-apples scoring.'}}</div>`
+    : '';
+
   return `
     <div class="stage-head">
-      <h1 class="stage-title">Multi-Model Track Scoreboard</h1>
-      <div class="stage-meta">${{runs.length}} runs | * indicates non-clean stop (e.g. step budget exceeded)</div>
+      <h1 class="stage-title">Multi-Model Scoreboard (Clean Checks)</h1>
+      <div class="stage-meta">${{runs.length}} runs | non-clean stops (e.g. step budget exceeded) score 0% clean (*)</div>
+    </div>
+    ${{mismatchBanner}}
+    <div class="controls-row interactive-only">
+      <button class="btn ${{heatmapMode === 'pillars' ? 'active' : ''}}" id="btnModePillars">4 Capability Pillars</button>
+      <button class="btn ${{heatmapMode === 'tracks' ? 'active' : ''}}" id="btnModeTracks">All Individual Tracks</button>
+      ${{canShared ? `<button class="btn ${{scoreScope === 'all' ? 'active' : ''}}" id="btnScopeAll">All Cases</button>
+      <button class="btn ${{scoreScope === 'shared' ? 'active' : ''}}" id="btnScopeShared">Shared Cases Only (${{sm.shared_cases}})</button>` : ''}}
     </div>
     <div class="table-wrap">
       <table>
@@ -864,19 +944,29 @@ function renderHeatmap() {{
 }}
 
 function renderPareto() {{
-  const runs = DATA.runs || [];
+  const allRuns = DATA.runs || [];
+  const hws = uniqueHardware();
+  if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
+  const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
+  const sm = DATA.shared_meta || {{ shared_cases: 0, mismatched: false }};
+  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
   const W = 900, H = 350, padL = 64, padR = 36, padT = 24, padB = 46;
   const pts = runs.map((r, i) => {{
-    const rawPct = r.overall.checks_total ? (100 * r.overall.checks_passed) / r.overall.checks_total : 0;
-    const yVal = paretoY === 'macro' && typeof r.macro_avg_pct === 'number' ? r.macro_avg_pct : rawPct;
+    const rv = runView(r);
+    const rawPct = rv.overall.checks_total ? (100 * rv.overall.checks_passed) / rv.overall.checks_total : 0;
+    let yVal = rawPct;
+    if (paretoY === 'four_pillar' && typeof rv.composites.four_pillar_pct === 'number') yVal = rv.composites.four_pillar_pct;
+    else if (paretoY === 'text_code' && typeof rv.composites.text_code_pct === 'number') yVal = rv.composites.text_code_pct;
     const xVal = paretoX === 'tps' ? Number(r.overall.median_decode_tok_s || 0) : Number(r.overall.median_ttft_s || 0);
     const reason = Number(r.overall.reasoning_token_ratio || 0) * 100;
     return {{
-      idx: i, label: r.label, hw: r.hardware_profile, yVal, xVal, reason,
-      color: COLORS[i % COLORS.length],
+      idx: allRuns.indexOf(r), num: i + 1, label: r.label, hw: r.hardware_profile, yVal, xVal, reason,
+      color: COLORS[allRuns.indexOf(r) % COLORS.length],
     }};
   }});
-  const minX = paretoX === 'tps' ? 0 : Math.max(0, Math.min(...pts.map(p => p.xVal)) - 0.05);
+  const minX = paretoX === 'tps' ? 0 : Math.max(0, Math.min(...pts.map(p => p.xVal), 0) - 0.05);
   const maxX = Math.max(1, ...pts.map(p => p.xVal)) * 1.18;
   const minDataY = pts.length ? Math.min(...pts.map(p => p.yVal)) : 50;
   const minY = Math.max(0, Math.floor(minDataY / 5) * 5 - 5);
@@ -897,10 +987,9 @@ function renderPareto() {{
       <text x="${{sx(v)}}" y="${{H - padB + 18}}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${{lbl}}</text>`;
   }}).join('');
 
-  const placed = pts.map((p, i) => {{
+  const placed = pts.map(p => {{
     const rad = 8 + (p.reason / 100) * 14;
-    const cx = sx(p.xVal), cy = sy(p.yVal);
-    return {{ ...p, num: i + 1, rad, cx, cy }};
+    return {{ ...p, rad, cx: sx(p.xVal), cy: sy(p.yVal) }};
   }});
 
   const nodes = placed.map(p => `<g class="pt-node" data-idx="${{p.idx}}" style="cursor:pointer;">
@@ -912,23 +1001,35 @@ function renderPareto() {{
   const legendItems = placed.map(p => {{
     const xLbl = paretoX === 'tps' ? `${{p.xVal.toFixed(1)}} tok/s` : `${{p.xVal.toFixed(2)}}s TTFT`;
     return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:6px 10px;background:#12161f;border:1px solid #252c3c;border-radius:6px;font-size:12px;">
-      <span style="word-break:break-word;"><span class="swatch" style="background:${{p.color}};margin-right:7px;"></span><strong>#${{p.num}}</strong> ${{esc(p.label)}}</span>
-      <span style="font-family:var(--mono);color:var(--muted);white-space:nowrap;">${{p.yVal.toFixed(1)}}% | ${{xLbl}} | ${{p.reason.toFixed(0)}}% reason</span>
+      <span style="word-break:break-word;"><span class="swatch" style="background:${{p.color}};margin-right:7px;"></span><strong>#${{p.num}}</strong> ${{esc(p.label)}} <span class="panel-sub">(${{esc(p.hw)}})</span></span>
+      <span style="font-family:var(--mono);color:var(--muted);white-space:nowrap;">${{p.yVal.toFixed(1)}}% | ${{xLbl}}</span>
     </div>`;
   }}).join('');
 
+  const hwOpts = ['all', ...hws].map(h => `<option value="${{esc(h)}}" ${{hwFilter === h ? 'selected' : ''}}>${{h === 'all' ? 'All Hardware (Full-Stack)' : h}}</option>`).join('');
+  const mixedHw = hwFilter === 'all' && hws.length > 1;
+  const yLabel = paretoY === 'four_pillar' ? '4-Pillar Avg (clean %)' : (paretoY === 'text_code' ? 'Text/Code 3-Pillar (clean %)' : 'Raw Checks (%)');
+  const hwBanner = mixedHw
+    ? `<div class="banner">Full-stack view across ${{hws.length}} different hardware profiles. Throughput on the X-axis reflects model + engine + hardware combined; filter to one rig to isolate model speed.</div>`
+    : '';
+
   return `
     <div class="stage-head">
-      <h1 class="stage-title">Quality vs Speed Frontier</h1>
-      <div class="interactive-only" style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn ${{paretoY === 'macro' ? 'active' : ''}}" id="btnYMacro">Y: Track Macro %</button>
-        <button class="btn ${{paretoY === 'raw' ? 'active' : ''}}" id="btnYRaw">Y: Raw Checks %</button>
-        <button class="btn ${{paretoX === 'tps' ? 'active' : ''}}" id="btnXTps">X: Decode tok/s</button>
-        <button class="btn ${{paretoX === 'ttft' ? 'active' : ''}}" id="btnXTtft">X: Median TTFT</button>
-      </div>
+      <h1 class="stage-title">Quality vs Speed Frontier${{mixedHw ? ' (Full-Stack)' : ''}}</h1>
+      <div class="stage-meta">${{yLabel}} | ${{scoreScope === 'shared' ? `Shared cases (${{sm.shared_cases}})` : 'All cases'}}</div>
+    </div>
+    ${{hwBanner}}
+    <div class="controls-row interactive-only">
+      <select class="ctrl-select" id="paretoHwSel">${{hwOpts}}</select>
+      <button class="btn ${{paretoY === 'four_pillar' ? 'active' : ''}}" id="btnY4P">Y: 4-Pillar</button>
+      <button class="btn ${{paretoY === 'text_code' ? 'active' : ''}}" id="btnY3P">Y: Text/Code</button>
+      <button class="btn ${{paretoY === 'raw' ? 'active' : ''}}" id="btnYRaw">Y: Raw Checks</button>
+      <button class="btn ${{paretoX === 'tps' ? 'active' : ''}}" id="btnXTps">X: Decode tok/s</button>
+      <button class="btn ${{paretoX === 'ttft' ? 'active' : ''}}" id="btnXTtft">X: TTFT</button>
+      ${{canShared ? `<button class="btn ${{scoreScope === 'shared' ? 'active' : ''}}" id="btnParetoShared">${{scoreScope === 'shared' ? 'Shared Only: ON' : 'Shared Only: OFF'}}</button>` : ''}}
     </div>
     <div class="panel">
-      <div class="panel-sub" style="margin-bottom:8px;">Y-axis: ${{paretoY === 'macro' ? 'Track Macro Avg (%)' : 'Raw Checks (%)'}}. Bubble radius: reasoning token share (%).</div>
+      <div class="panel-sub" style="margin-bottom:8px;">Y-axis: ${{yLabel}}. Bubble radius: reasoning token share (%).</div>
       <svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;display:block;">
         ${{gridY}}${{xTicks}}
         <text x="${{(padL + W - padR) / 2}}" y="${{H - 10}}" text-anchor="middle" fill="#8b95a9" font-size="12" font-family="monospace">${{paretoX === 'tps' ? 'Median Decode Throughput (tok/s)' : 'Median TTFT (s, lower is faster)'}}</text>
@@ -936,27 +1037,47 @@ function renderPareto() {{
       </svg>
       <div class="grid-2" style="margin-top:12px;gap:8px;">${{legendItems}}</div>
     </div>
-    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect macro accuracy, raw check counts, decode tok/s, TTFT, and reasoning share.</div>
+    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect 4-pillar clean scores, text/code score, decode tok/s, TTFT, and reasoning share.</div>
   `;
 }}
 
 function renderContention() {{
-  const runs = DATA.runs || [];
+  const allRuns = DATA.runs || [];
+  const hws = uniqueHardware();
+  if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
+  const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
+  const grouped = hwFilter === 'all' && hws.length > 1;
+
   const mkBars = (title, sub, subset, getter, fmt) => {{
-    const valid = subset.map((r, i) => [r, getter(r), i]).filter(([, v]) => typeof v === 'number');
+    const valid = subset.map(r => [r, getter(r), allRuns.indexOf(r)]).filter(([, v]) => typeof v === 'number');
     if (!valid.length) return '';
     const maxV = Math.max(0.01, ...valid.map(([, v]) => v));
-    const items = valid.map(([r, v, i]) => {{
+
+    const renderGroup = items => items.map(([r, v, idx]) => {{
       const w = Math.max(3, (v / maxV) * 100);
       return `<div class="bar-item">
         <div class="bar-head">
-          <div class="bar-lbl">${{esc(r.label)}} <span class="panel-sub">(${{esc(r.hardware_profile)}})</span></div>
+          <div class="bar-lbl">${{esc(r.label)}} <span class="panel-sub">(${{esc(r.engine)}} / ${{esc(r.quant)}})</span></div>
           <div class="bar-val">${{fmt(v)}}</div>
         </div>
-        <div class="bar-outer"><div class="bar-inner" style="width:${{w}}%;background:${{COLORS[i % COLORS.length]}};"></div></div>
+        <div class="bar-outer"><div class="bar-inner" style="width:${{w}}%;background:${{COLORS[idx % COLORS.length]}};"></div></div>
       </div>`;
     }}).join('');
-    return `<div class="panel"><div class="panel-title"><span>${{esc(title)}}</span><span class="panel-sub">${{esc(sub)}}</span></div>${{items}}</div>`;
+
+    let body = '';
+    if (grouped) {{
+      const byHw = {{}};
+      valid.forEach(item => {{
+        const hw = item[0].hardware_profile || 'unspecified';
+        (byHw[hw] = byHw[hw] || []).push(item);
+      }});
+      body = Object.entries(byHw).map(([hw, items]) =>
+        `<div class="hw-group-hdr">${{esc(hw)}}</div>${{renderGroup(items)}}`
+      ).join('');
+    }} else {{
+      body = renderGroup(valid);
+    }}
+    return `<div class="panel"><div class="panel-title"><span>${{esc(title)}}</span><span class="panel-sub">${{esc(sub)}}</span></div>${{body}}</div>`;
   }};
 
   const pickOverlap = r => ((r.perf && r.perf.overlap) || []).slice(-1)[0] || {{}};
@@ -976,10 +1097,19 @@ function renderContention() {{
     mkBars('Visible Output Decode Speed', 'higher is better', runs, r => pickDecode(r).per_stream_visible_median_tok_s, v => v.toFixed(1) + ' tok/s'),
   ].filter(Boolean);
 
+  const hwOpts = ['all', ...hws].map(h => `<option value="${{esc(h)}}" ${{hwFilter === h ? 'selected' : ''}}>${{h === 'all' ? 'All Hardware (Grouped by Rig)' : h}}</option>`).join('');
+  const hwBanner = grouped
+    ? `<div class="banner">Grouped by hardware profile (${{hws.join(' vs ')}}). Compare speed and contention directly within the same rig; cross-rig bars reflect full stack (hardware + engine + model).</div>`
+    : '';
+
   return `
     <div class="stage-head">
       <h1 class="stage-title">Performance &amp; Multi-Bot Contention</h1>
-      <div class="stage-meta">${{runs.length}} runs | full labels shown above every bar</div>
+      <div class="stage-meta">${{hwFilter === 'all' ? `${{runs.length}} runs across ${{hws.length}} hardware profile(s)` : hwFilter}}</div>
+    </div>
+    ${{hwBanner}}
+    <div class="controls-row interactive-only">
+      <select class="ctrl-select" id="perfHwSel">${{hwOpts}}</select>
     </div>
     ${{panels.length ? `<div class="grid-2">${{panels.join('')}}</div>` : '<div class="empty-state">No perf track records found in the supplied runs.</div>'}}
   `;
@@ -1219,24 +1349,40 @@ function render() {{
     stage.querySelectorAll('th[data-sort]').forEach(th => {{
       th.onclick = () => {{ sortCol = th.dataset.sort; render(); }};
     }});
+    const bP = document.getElementById('btnModePillars');
+    const bT = document.getElementById('btnModeTracks');
+    const bAll = document.getElementById('btnScopeAll');
+    const bSh = document.getElementById('btnScopeShared');
+    if (bP) bP.onclick = () => {{ heatmapMode = 'pillars'; if (sortCol.startsWith('trk:')) sortCol = 'four_pillar'; render(); }};
+    if (bT) bT.onclick = () => {{ heatmapMode = 'tracks'; if (sortCol.startsWith('pil:')) sortCol = 'four_pillar'; render(); }};
+    if (bAll) bAll.onclick = () => {{ scoreScope = 'all'; render(); }};
+    if (bSh) bSh.onclick = () => {{ scoreScope = 'shared'; render(); }};
   }} else if (activeView === 'pareto') {{
     stage.innerHTML = renderPareto();
-    document.getElementById('btnYMacro').onclick = () => {{ paretoY = 'macro'; render(); }};
+    const hwSel = document.getElementById('paretoHwSel');
+    if (hwSel) hwSel.onchange = e => {{ hwFilter = e.target.value; render(); }};
+    document.getElementById('btnY4P').onclick = () => {{ paretoY = 'four_pillar'; render(); }};
+    document.getElementById('btnY3P').onclick = () => {{ paretoY = 'text_code'; render(); }};
     document.getElementById('btnYRaw').onclick = () => {{ paretoY = 'raw'; render(); }};
     document.getElementById('btnXTps').onclick = () => {{ paretoX = 'tps'; render(); }};
     document.getElementById('btnXTtft').onclick = () => {{ paretoX = 'ttft'; render(); }};
+    const bPS = document.getElementById('btnParetoShared');
+    if (bPS) bPS.onclick = () => {{ scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); }};
     stage.querySelectorAll('.pt-node').forEach(node => {{
       node.onclick = () => {{
         const r = DATA.runs[Number(node.dataset.idx)];
-        const rawPct = (100 * r.overall.checks_passed / Math.max(1, r.overall.checks_total)).toFixed(1);
+        const rv = runView(r);
+        const rawPct = (100 * rv.overall.checks_passed / Math.max(1, rv.overall.checks_total)).toFixed(1);
         document.getElementById('paretoDetail').textContent =
           `${{r.label}} (${{r.hardware_profile}}, ${{r.engine}} / ${{r.quant}})\\n` +
-          `Track Macro Avg: ${{r.macro_avg_pct ?? 'n/a'}}% | Raw Checks: ${{r.overall.checks_passed}}/${{r.overall.checks_total}} (${{rawPct}}%)\\n` +
+          `4-Pillar Avg: ${{rv.composites.four_pillar_pct ?? 'n/a'}}% | Text/Code (3P): ${{rv.composites.text_code_pct ?? 'n/a'}}% | Raw Checks: ${{rv.overall.checks_passed}}/${{rv.overall.checks_total}} (${{rawPct}}%)\\n` +
           `Decode: ${{Number(r.overall.median_decode_tok_s || 0).toFixed(1)}} tok/s | TTFT: ${{Number(r.overall.median_ttft_s || 0).toFixed(2)}}s | Reasoning: ${{(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}}%`;
       }};
     }});
   }} else if (activeView === 'contention') {{
     stage.innerHTML = renderContention();
+    const hwSel = document.getElementById('perfHwSel');
+    if (hwSel) hwSel.onchange = e => {{ hwFilter = e.target.value; render(); }};
   }} else if (activeView === 'swimlane') {{
     stage.innerHTML = renderSwimlane();
     bindSwimEvents();

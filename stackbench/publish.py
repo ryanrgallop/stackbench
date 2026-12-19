@@ -8,7 +8,7 @@ from typing import Any
 
 from stackbench.report_ui import extract_report_details, render_report_html, render_social_cards
 from stackbench.schema import find_leak_violations, sanitize_obj
-from stackbench.stats import load_run_dir, summarize_records
+from stackbench.stats import filter_shared_case_records, load_run_dir, summarize_records
 
 
 def _extract_perf_series(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -134,11 +134,20 @@ def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
         )
         records_by_run.append(records)
 
-    markdown = _render_markdown(entries)
+    shared_records_by_run, shared_meta = filter_shared_case_records(records_by_run)
+    for entry, shared_recs in zip(entries, shared_records_by_run, strict=True):
+        entry["shared_summary"] = summarize_records(shared_recs) if shared_meta["shared_cases"] > 0 else None
+
+    markdown = _render_markdown(entries, shared_meta=shared_meta)
     csv_text = _render_csv(entries)
-    charts = _render_charts(entries)
+    charts = _render_charts(entries, shared_meta=shared_meta)
     charts_json = json.dumps(sanitize_obj(charts), indent=2, sort_keys=True) + "\n"
-    report_data = extract_report_details(run_dirs, entries, records_by_run)
+    report_data = extract_report_details(
+        run_dirs,
+        entries,
+        records_by_run,
+        shared_meta=shared_meta,
+    )
     report_html = render_report_html(report_data)
 
     for label, text in (
@@ -207,13 +216,28 @@ def _model_label(meta: dict[str, Any]) -> str:
     return str(meta.get("model", "unknown"))
 
 
-def _render_markdown(entries: list[dict[str, Any]]) -> str:
+def _render_markdown(
+    entries: list[dict[str, Any]],
+    *,
+    shared_meta: dict[str, Any] | None = None,
+) -> str:
     lines: list[str] = [
         "# StackBench Results",
         "",
-        "| Model | Profile / Effort | Hardware | Engine / Quant | Suite | Checks | Pass Rate (95% CI) | Clean % | Median TTFT (s) | Decode tok/s | Reason % | Infra Err |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
+    if shared_meta and shared_meta.get("mismatched") and len(entries) >= 2:
+        lines.append(
+            f"> Note: Selected runs executed different case sets "
+            f"({shared_meta['shared_cases']} shared cases out of {shared_meta['union_cases']} total). "
+            "Use the Capability Pillars table or Shared-Cases view in `report.html` for apples-to-apples comparisons."
+        )
+        lines.append("")
+    lines.extend(
+        [
+            "| Model | Profile / Effort | Hardware | Engine / Quant | Suite | Checks | Pass Rate (95% CI) | Clean % | Median TTFT (s) | Decode tok/s | Reason % | Infra Err |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+    )
     all_tracks: list[str] = sorted(
         {t for entry in entries for t in entry["summary"]["tracks"] if t != "perf"}
     )
@@ -247,6 +271,36 @@ def _render_markdown(entries: list[dict[str, Any]]) -> str:
             f"| {model_lbl} | {prof_eff} | {meta.get('hardware_profile', 'n/a')} | {eng_quant} "
             f"| {meta.get('suite_version', 'n/a')} | {chk_str} | {pass_str} | {clean_str} | {ttft_str} | {tps_str} | {rr_str} | {ov['infra_errors']} |"
         )
+
+    has_pillars = any(bool(entry["summary"].get("pillars")) for entry in entries)
+    if has_pillars:
+        lines.extend(
+            [
+                "",
+                "## Capability Pillars (Clean Checks)",
+                "",
+                "| Model | 4-Pillar Avg | Text/Code (3-Pillar) | Coding | Data & Ctx | Agent | Vision & GUI |",
+                "|---|---|---|---|---|---|---|",
+            ]
+        )
+        def _fmt_pct(val: Any) -> str:
+            return f"{float(val):.1f}%" if isinstance(val, (int, float)) else "n/a"
+
+        def _fmt_pil(pils_map: dict[str, Any], key: str) -> str:
+            p = pils_map.get(key)
+            if not p:
+                return "n/a"
+            star = "*" if int(p.get("unclean_count") or 0) > 0 else ""
+            return f"{float(p['score_pct']):.1f}%{star}"
+
+        for entry in entries:
+            model_lbl = _model_label(entry["meta"])
+            comp = entry["summary"].get("composites") or {}
+            pils = entry["summary"].get("pillars") or {}
+            lines.append(
+                f"| {model_lbl} | {_fmt_pct(comp.get('four_pillar_pct'))} | {_fmt_pct(comp.get('text_code_pct'))} "
+                f"| {_fmt_pil(pils, 'coding')} | {_fmt_pil(pils, 'data_ctx')} | {_fmt_pil(pils, 'agent')} | {_fmt_pil(pils, 'vision_gui')} |"
+            )
 
     has_agent_sev = any(bool(entry["summary"].get("agent_severity")) for entry in entries)
     if all_tracks:
@@ -493,11 +547,16 @@ def _render_csv(entries: list[dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
-def _render_charts(entries: list[dict[str, Any]]) -> dict[str, Any]:
+def _render_charts(
+    entries: list[dict[str, Any]],
+    *,
+    shared_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     runs_out: list[dict[str, Any]] = []
     for entry in entries:
         meta = entry["meta"]
         summary = entry["summary"]
+        shared = entry.get("shared_summary")
         runs_out.append(
             {
                 "run_id": meta.get("run_id"),
@@ -509,8 +568,16 @@ def _render_charts(entries: list[dict[str, Any]]) -> dict[str, Any]:
                 "suite_version": meta.get("suite_version"),
                 "overall": summary["overall"],
                 "tracks": summary["tracks"],
+                "pillars": summary.get("pillars") or {},
+                "composites": summary.get("composites") or {},
+                "shared_composites": (shared.get("composites") if shared else None),
+                "shared_pillars": (shared.get("pillars") if shared else None),
                 "agent_severity": summary.get("agent_severity") or {},
                 "perf": entry["perf"],
             }
         )
-    return {"schema_version": "stackbench-charts/v1", "runs": runs_out}
+    return {
+        "schema_version": "stackbench-charts/v1",
+        "shared_cases": shared_meta or {},
+        "runs": runs_out,
+    }

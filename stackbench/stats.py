@@ -6,6 +6,15 @@ import statistics
 from pathlib import Path
 from typing import Any
 
+CAPABILITY_PILLARS: dict[str, tuple[str, ...]] = {
+    "coding": ("reso_pipeline", "git_workflow", "anchor"),
+    "data_ctx": ("structured", "ruler", "legal", "longctx"),
+    "agent": ("agent",),
+    "vision_gui": ("vision", "web_workflow"),
+}
+
+TEXT_CODE_PILLARS: tuple[str, ...] = ("coding", "data_ctx", "agent")
+
 
 def wilson_ci(
     successes: int,
@@ -98,11 +107,100 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     quality_records = [r for r in records if r.get("track") != "perf"]
     overall = _summarize_group(quality_records if quality_records else records)
+
+    pillars: dict[str, dict[str, Any]] = {}
+    for pname, member_tracks in CAPABILITY_PILLARS.items():
+        track_clean_rates: list[float] = []
+        tracks_included: list[str] = []
+        raw_cp = 0
+        clean_cp = 0
+        ct_tot = 0
+        unclean_tot = 0
+        for tname in member_tracks:
+            g = track_summaries.get(tname)
+            if not g or int(g.get("checks_total", 0)) <= 0:
+                continue
+            tracks_included.append(tname)
+            track_clean_rates.append(float(g["clean_checks_pass_rate"]))
+            raw_cp += int(g["checks_passed"])
+            clean_cp += int(g["clean_checks_passed"])
+            ct_tot += int(g["checks_total"])
+            unclean_tot += int(g["unclean_count"])
+        if tracks_included:
+            pillars[pname] = {
+                "score_pct": round(100.0 * sum(track_clean_rates) / float(len(track_clean_rates)), 2),
+                "tracks": tracks_included,
+                "clean_checks_passed": clean_cp,
+                "raw_checks_passed": raw_cp,
+                "checks_total": ct_tot,
+                "unclean_count": unclean_tot,
+            }
+
+    all_pillar_scores = [p["score_pct"] for p in pillars.values()]
+    text_pillar_scores = [pillars[k]["score_pct"] for k in TEXT_CODE_PILLARS if k in pillars]
+    non_perf_clean_rates = [
+        float(g["clean_checks_pass_rate"])
+        for t, g in track_summaries.items()
+        if t != "perf" and int(g.get("checks_total", 0)) > 0
+    ]
+    composites = {
+        "four_pillar_pct": round(sum(all_pillar_scores) / float(len(all_pillar_scores)), 2)
+        if all_pillar_scores
+        else None,
+        "text_code_pct": round(sum(text_pillar_scores) / float(len(text_pillar_scores)), 2)
+        if text_pillar_scores
+        else None,
+        "clean_track_macro_pct": round(
+            100.0 * sum(non_perf_clean_rates) / float(len(non_perf_clean_rates)), 2
+        )
+        if non_perf_clean_rates
+        else None,
+    }
+
     return {
         "overall": overall,
         "tracks": track_summaries,
+        "pillars": pillars,
+        "composites": composites,
         "agent_severity": agent_severity,
         "total_records": len(records),
+    }
+
+
+def filter_shared_case_records(
+    records_by_run: list[list[dict[str, Any]]],
+) -> tuple[list[list[dict[str, Any]]], dict[str, Any]]:
+    """Restrict non-perf scored records across runs to the exact shared (track, case_id) intersection."""
+    if not records_by_run:
+        return [], {"shared_cases": 0, "union_cases": 0, "mismatched": False}
+
+    case_sets: list[set[tuple[str, str]]] = []
+    for recs in records_by_run:
+        s = {
+            (str(r.get("track", "")), str(r.get("case_id", "")))
+            for r in recs
+            if r.get("track") != "perf" and r.get("status") in {"pass", "fail"}
+        }
+        case_sets.append(s)
+
+    union_cases = set().union(*case_sets) if case_sets else set()
+    shared_cases = set.intersection(*case_sets) if case_sets else set()
+    mismatched = any(s != shared_cases for s in case_sets)
+
+    filtered: list[list[dict[str, Any]]] = []
+    for recs in records_by_run:
+        filtered.append(
+            [
+                r
+                for r in recs
+                if r.get("track") == "perf"
+                or (str(r.get("track", "")), str(r.get("case_id", ""))) in shared_cases
+            ]
+        )
+    return filtered, {
+        "shared_cases": len(shared_cases),
+        "union_cases": len(union_cases),
+        "mismatched": mismatched,
     }
 
 
@@ -123,10 +221,18 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
     checks_passed = sum(int(r.get("checks_passed", 0)) for r in scored)
     checks_total = sum(int(r.get("checks_total", 0)) for r in scored)
     checks_pass_rate = (checks_passed / checks_total) if checks_total > 0 else 0.0
+    clean_checks_passed = sum(
+        int(r.get("checks_passed", 0))
+        if bool(r.get("completed_cleanly", r.get("stop_reason", "completed") == "completed"))
+        else 0
+        for r in scored
+    )
+    clean_checks_pass_rate = (clean_checks_passed / checks_total) if checks_total > 0 else 0.0
     clean_completions = sum(
         1 for r in scored if bool(r.get("completed_cleanly", r.get("stop_reason", "completed") == "completed"))
     )
     clean_completion_rate = (clean_completions / total_scored) if total_scored > 0 else 0.0
+    unclean_count = total_scored - clean_completions
     edit_errors = sum(int(r.get("edit_apply_errors", 0)) for r in scored)
     edit_attempts = sum(int(r.get("edit_apply_attempts", 0)) for r in scored)
     edit_apply_error_rate = (edit_errors / edit_attempts) if edit_attempts > 0 else 0.0
@@ -175,8 +281,11 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
         "checks_passed": checks_passed,
         "checks_total": checks_total,
         "checks_pass_rate": checks_pass_rate,
+        "clean_checks_passed": clean_checks_passed,
+        "clean_checks_pass_rate": clean_checks_pass_rate,
         "clean_completions": clean_completions,
         "clean_completion_rate": clean_completion_rate,
+        "unclean_count": unclean_count,
         "median_ttft_s": _median_or_none(ttfts),
         "median_decode_tok_s": _median_or_none(decode_rates),
         "total_prompt_tokens": total_prompt,
