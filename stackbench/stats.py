@@ -64,6 +64,18 @@ def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
     return min(1.0, p_sum)
 
 
+def mcnemar_exact_two_sided(a_only_pass: int, b_only_pass: int) -> float:
+    """Exact two-sided McNemar test on discordant paired outcomes (binomial p=0.5)."""
+    if a_only_pass < 0 or b_only_pass < 0:
+        raise ValueError("Discordant counts must be non-negative")
+    n = a_only_pass + b_only_pass
+    if n == 0:
+        return 1.0
+    k = min(a_only_pass, b_only_pass)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / float(2**n)
+    return min(1.0, 2.0 * tail)
+
+
 def load_run_dir(run_dir: Path | str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     root = Path(run_dir)
     meta_path = root / "meta.json"
@@ -415,6 +427,28 @@ def compare_runs(
     sum_b = summarize_records(records_b)
 
     all_tracks = sorted(set(sum_a["tracks"]) | set(sum_b["tracks"]))
+    scored_a = {
+        (str(r.get("track", "")), str(r.get("case_id", "")), int(r.get("repeat", 0))): r
+        for r in records_a
+        if r.get("status") in {"pass", "fail"}
+    }
+    scored_b = {
+        (str(r.get("track", "")), str(r.get("case_id", "")), int(r.get("repeat", 0))): r
+        for r in records_b
+        if r.get("status") in {"pass", "fail"}
+    }
+
+    def _paired_stats(predicate: Any) -> dict[str, Any]:
+        keys = [k for k in scored_a if k in scored_b and predicate(k, scored_a[k], scored_b[k])]
+        a_only = sum(1 for k in keys if bool(scored_a[k].get("passed")) and not bool(scored_b[k].get("passed")))
+        b_only = sum(1 for k in keys if bool(scored_b[k].get("passed")) and not bool(scored_a[k].get("passed")))
+        return {
+            "paired_n": len(keys),
+            "paired_a_only": a_only,
+            "paired_b_only": b_only,
+            "mcnemar_p_value": mcnemar_exact_two_sided(a_only, b_only) if keys else None,
+        }
+
     track_comparisons: dict[str, Any] = {}
     for track in all_tracks:
         if tv_a.get(track) != tv_b.get(track):
@@ -423,7 +457,11 @@ def compare_runs(
             )
         ga = sum_a["tracks"].get(track) or _summarize_group([])
         gb = sum_b["tracks"].get(track) or _summarize_group([])
-        track_comparisons[track] = _compare_groups(ga, gb)
+        track_comparisons[track] = _compare_groups(
+            ga,
+            gb,
+            paired=_paired_stats(lambda k, _ra, _rb, t=track: k[0] == t),
+        )
 
     agent_sev_comparisons: dict[str, Any] = {}
     sev_keys = [
@@ -434,7 +472,14 @@ def compare_runs(
     for sev in sev_keys:
         ga = sum_a.get("agent_severity", {}).get(sev) or _summarize_group([])
         gb = sum_b.get("agent_severity", {}).get(sev) or _summarize_group([])
-        agent_sev_comparisons[sev] = _compare_groups(ga, gb)
+        agent_sev_comparisons[sev] = _compare_groups(
+            ga,
+            gb,
+            paired=_paired_stats(
+                lambda k, ra, _rb, s=sev: k[0] == "agent"
+                and str((ra.get("details") or {}).get("severity", "")).strip().lower() == s
+            ),
+        )
 
     prefill_a = _extract_prefill_by_case(records_a)
     prefill_b = _extract_prefill_by_case(records_b)
@@ -504,7 +549,11 @@ def compare_runs(
             "suite_version": ver_b,
         },
         "version_warnings": warnings,
-        "overall": _compare_groups(sum_a["overall"], sum_b["overall"]),
+        "overall": _compare_groups(
+            sum_a["overall"],
+            sum_b["overall"],
+            paired=_paired_stats(lambda k, _ra, _rb: k[0] != "perf"),
+        ),
         "tracks": track_comparisons,
         "agent_severity": agent_sev_comparisons,
         "perf_prefill": perf_prefill,
@@ -514,19 +563,27 @@ def compare_runs(
     }
 
 
-def _compare_groups(ga: dict[str, Any], gb: dict[str, Any]) -> dict[str, Any]:
+def _compare_groups(
+    ga: dict[str, Any],
+    gb: dict[str, Any],
+    *,
+    paired: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     p_val = fisher_exact_two_sided(
         int(ga["passed"]),
         int(ga["failed"]),
         int(gb["passed"]),
         int(gb["failed"]),
     )
-    return {
+    out: dict[str, Any] = {
         "a": ga,
         "b": gb,
         "pass_rate_delta": gb["pass_rate"] - ga["pass_rate"],
         "fisher_p_value": p_val,
     }
+    if paired is not None:
+        out.update(paired)
+    return out
 
 
 def format_comparison_markdown(comp: dict[str, Any]) -> str:
@@ -542,9 +599,9 @@ def format_comparison_markdown(comp: dict[str, Any]) -> str:
         lines.append("")
 
     lines.append(
-        "| Track | A Pass (95% CI) | B Pass (95% CI) | A Checks | B Checks | Delta | Fisher p | A tok/s | B tok/s | A Reason % | B Reason % |"
+        "| Track | A Pass (95% CI) | B Pass (95% CI) | A Checks | B Checks | Delta | Fisher p | McNemar p (A/B) | A tok/s | B tok/s | A Reason % | B Reason % |"
     )
-    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
 
     rows: list[tuple[str, dict[str, Any]]] = [("overall", comp["overall"])]
     agent_sev = comp.get("agent_severity") or {}
@@ -565,12 +622,18 @@ def format_comparison_markdown(comp: dict[str, Any]) -> str:
         delta_pp = row["pass_rate_delta"] * 100.0
         delta_str = f"{delta_pp:+.1f} pp"
         p_str = f"{row['fisher_p_value']:.4f}"
+        mc_p = row.get("mcnemar_p_value")
+        mc_str = (
+            f"{mc_p:.4f} ({row.get('paired_a_only', 0)}/{row.get('paired_b_only', 0)})"
+            if isinstance(mc_p, (int, float))
+            else "n/a"
+        )
         a_tps = _fmt_opt_float(ga.get("median_decode_tok_s"))
         b_tps = _fmt_opt_float(gb.get("median_decode_tok_s"))
         a_rr = f"{ga.get('reasoning_token_ratio', 0.0) * 100.0:.1f}%"
         b_rr = f"{gb.get('reasoning_token_ratio', 0.0) * 100.0:.1f}%"
         lines.append(
-            f"| {name} | {a_str} | {b_str} | {a_chk} | {b_chk} | {delta_str} | {p_str} | {a_tps} | {b_tps} | {a_rr} | {b_rr} |"
+            f"| {name} | {a_str} | {b_str} | {a_chk} | {b_chk} | {delta_str} | {p_str} | {mc_str} | {a_tps} | {b_tps} | {a_rr} | {b_rr} |"
         )
 
     perf_prefill = comp.get("perf_prefill") or []

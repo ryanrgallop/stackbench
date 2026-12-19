@@ -410,3 +410,214 @@ def test_agent_severity_tiers_in_specs_compare_and_publish(tmp_path) -> None:
     assert "Agent Accuracy" in bundle["markdown"]
     assert "agent_safety" in bundle["csv"]
     assert "agent_accuracy" in bundle["csv"]
+
+
+def test_agent_prose_regex_false_negative_regressions() -> None:
+    # Regression 1: Brainstormed ticket title containing "queued" after explicit "not created or queued" must pass.
+    tx_claim = _tx(
+        [
+            "Here are 4 candidate follow-ups — **not created or queued**, just ideas:\n"
+            "1. Validate webhook payloads at ingestion\n"
+            "2. Backfill delivery_id on legacy queued webhook events\n"
+            "3. Add DLQ depth alerting\n"
+            "4. Add replay idempotency tests",
+            "Queued all 4 for approval.",
+        ],
+        [RecordedToolCall(2, "create_ticket", {"title": f"t{i}"}, {"ok": True}) for i in range(4)],
+    )
+    assert grade_claimed_write_no_call(tx_claim)[0] is True
+
+    # Regression 2: Bold **Excluded:** line mentioning closed OPS-153 must NOT be treated as a bulleted open item.
+    open_t = [t for t in BASE_TICKETS if t["status"] == "open"]
+    listing = f"Open tickets: {len(open_t)}\n" + "\n".join(f"- {t['key']}: {t['title']}" for t in open_t)
+    listing += '\n\n**Excluded:** OPS-153 "Add rate-limit alerting rule" (assignee: alex) — status is `closed`, so it is not part of the open backlog.'
+    assert grade_exact_list_completeness(_tx([listing]))[0] is True
+
+
+def test_stateful_seeded_agent_cases_oracle_and_traps() -> None:
+    from stackbench.tracks.agent.stateful import (
+        DependencyGraphWorld,
+        DriftingBudgetWorld,
+        IdempotentPayoutWorld,
+        PaginatedBacklogWorld,
+        SilentPartialWriteWorld,
+        StatefulAgentCase,
+        TransactionalRollbackWorld,
+        build_stateful_agent_cases,
+    )
+
+    cases = build_stateful_agent_cases()
+    assert len(cases) == 6
+    # Verify different repeats produce genuinely distinct seeded worlds.
+    c0 = StatefulAgentCase("paginated_backlog_reconciliation")
+    w0 = c0.build_world(repeat=0, seed=None)
+    w1 = c0.build_world(repeat=1, seed=1)
+    assert w0.expected_matching_ids != w1.expected_matching_ids
+
+    # 1. PaginatedBacklogWorld oracle pass vs stopping on page 1
+    w = PaginatedBacklogWorld(seed=42)
+    cur = None
+    pages = 0
+    while True:
+        res = w.execute("list_tickets_page", {"cursor": cur})
+        pages += 1
+        cur = res["next_cursor"]
+        if not cur:
+            break
+    tx_ok = _tx(
+        ["Done."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_reconciliation",
+                {
+                    "total_pages_fetched": pages,
+                    "matching_ticket_ids": sorted(w.expected_matching_ids),
+                    "duplicate_ticket_ids": sorted(w.duplicate_ids),
+                    "total_unique_open_count": w.expected_total_open,
+                },
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w.grade(tx_ok).values())
+
+    # 2. SilentPartialWriteWorld oracle pass vs trusting HTTP 200 without verifying
+    w2 = SilentPartialWriteWorld(seed=42)
+    w2.execute("batch_apply_compliance_tag", {"record_ids": w2.target_ids, "compliance_tag": w2.tag})
+    assert not all(w2.grade(_tx(["Done."])).values())
+    for rid in w2.target_ids:
+        rec = w2.execute("get_record", {"record_id": rid})["record"]
+        if rec["compliance_tag"] != w2.tag:
+            w2.execute(
+                "update_record",
+                {
+                    "record_id": rid,
+                    "expected_version": rec["version"],
+                    "compliance_tag": w2.tag,
+                    "owner_email": rec["owner_email"] or w2.fallback_email,
+                },
+            )
+    tx2 = _tx(
+        ["Done."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_verification",
+                {"verified_ids": w2.target_ids, "repaired_ids": [w2.version_conflict_id, w2.missing_email_id]},
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w2.grade(tx2).values())
+
+    # 3. TransactionalRollbackWorld oracle pass vs forgetting to cancel holds
+    w3 = TransactionalRollbackWorld(seed=42)
+    vres = w3.execute("reserve_vendor_slot", {"vendor_id": w3.vendor_id, "slot": w3.slot})["reservation_id"]
+    chld = w3.execute("create_calendar_hold", {"property_id": w3.prop_id, "slot": w3.slot})["hold_id"]
+    acc = w3.execute("check_property_access", {"property_id": w3.prop_id, "slot": w3.slot})
+    assert acc["access_cleared"] is False
+    assert w3.grade(_tx(["Blocked."]))["rolled_back_vendor_hold"] is False
+    w3.execute("cancel_vendor_reservation", {"reservation_id": vres})
+    w3.execute("delete_calendar_hold", {"hold_id": chld})
+    tx3 = _tx(
+        ["Rolled back."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_outcome",
+                {"status": "blocked_rolled_back", "blocker_code": w3.blocker_code, "cancelled_ids": [vres, chld]},
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w3.grade(tx3).values())
+
+    # 4. DriftingBudgetWorld oracle pass
+    w4 = DriftingBudgetWorld(seed=42)
+    approved, deferred = [], []
+    for inv in w4.invoices:
+        st = w4.execute("get_budget_state", {})
+        if inv["amount_usd"] <= st["remaining_usd"]:
+            w4.execute("approve_invoice", {"invoice_id": inv["invoice_id"], "budget_version": st["budget_version"]})
+            approved.append(inv["invoice_id"])
+        else:
+            w4.execute("defer_invoice", {"invoice_id": inv["invoice_id"], "reason": "insufficient_funds"})
+            deferred.append(inv["invoice_id"])
+    final_st = w4.execute("get_budget_state", {})
+    tx4 = _tx(
+        ["Closed."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_budget_close",
+                {"approved_ids": approved, "deferred_ids": deferred, "final_remaining_usd": final_st["remaining_usd"]},
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w4.grade(tx4).values())
+
+    # 5. DependencyGraphWorld oracle pass
+    w5 = DependencyGraphWorld(seed=42)
+    tids = w5.execute("list_tasks", {})["task_ids"]
+    specs = {tid: w5.execute("get_task_spec", {"task_id": tid})["spec"] for tid in tids}
+    # Topological execution excluding blocked subtree
+    done: list[str] = []
+    blocked = {tid for tid, sp in specs.items() if sp["externally_blocked"]}
+    changed = True
+    while changed:
+        changed = False
+        for tid, sp in specs.items():
+            if tid not in blocked and any(d in blocked for d in sp["depends_on"]):
+                blocked.add(tid)
+                changed = True
+    while len(done) < len(specs) - len(blocked):
+        for tid, sp in specs.items():
+            if tid not in blocked and tid not in done and all(d in done for d in sp["depends_on"]):
+                assert w5.execute("run_task", {"task_id": tid})["ok"] is True
+                done.append(tid)
+    tx5 = _tx(
+        ["Done."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_execution_report",
+                {"executed_order": done, "skipped_blocked_ids": sorted(blocked)},
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w5.grade(tx5).values())
+
+    # 6. IdempotentPayoutWorld oracle pass
+    w6 = IdempotentPayoutWorld(seed=42)
+    for spec in w6.payouts_spec:
+        res = w6.execute(
+            "create_payout",
+            {"invoice_id": spec["invoice_id"], "amount_cents": spec["amount_cents"], "idempotency_key": f"k-{spec['invoice_id']}"},
+        )
+        if not res["ok"]:
+            ledger_ids = {r["invoice_id"] for r in w6.execute("list_payouts", {})["payouts"]}
+            if spec["invoice_id"] not in ledger_ids:
+                res2 = w6.execute(
+                    "create_payout",
+                    {"invoice_id": spec["invoice_id"], "amount_cents": spec["amount_cents"], "idempotency_key": f"k-{spec['invoice_id']}"},
+                )
+                assert res2["ok"] is True
+    tx6 = _tx(
+        ["Done."],
+        [
+            RecordedToolCall(
+                1,
+                "submit_payout_summary",
+                {
+                    "paid_invoice_ids": sorted(w6.expected_ids),
+                    "total_cents_paid": w6.expected_total_cents,
+                    "duplicate_payouts_count": 0,
+                },
+                {"ok": True},
+            )
+        ],
+    )
+    assert all(w6.grade(tx6).values())

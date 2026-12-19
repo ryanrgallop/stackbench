@@ -312,3 +312,31 @@ def test_clean_check_gating_capability_pillars_and_shared_cases() -> None:
     assert sum_b_shared["pillars"]["coding"]["score_pct"] == 100.0
     assert sum_b_shared["composites"]["text_code_pct"] == 100.0
     assert sum_a_shared["composites"]["text_code_pct"] == 50.0
+
+
+def test_paired_mcnemar_exact_in_compare_runs() -> None:
+    from stackbench.stats import mcnemar_exact_two_sided
+
+    # 8 discordant wins for A, 0 for B -> exact binomial 2 * (0.5 ** 8) = 0.0078125
+    assert math.isclose(mcnemar_exact_two_sided(8, 0), 0.0078125)
+    assert math.isclose(mcnemar_exact_two_sided(0, 0), 1.0)
+
+    meta = {"run_id": "r", "model": "m", "suite_version": "0.3.0", "track_versions": {"agent": "3.1.0"}}
+    # 10 shared passes, 10 shared fails, 8 A-only passes -> Fisher is ~0.075 (not sig), paired McNemar is 0.0078!
+    rec_a = [
+        {"track": "agent", "case_id": f"c{i}", "repeat": 0, "status": "pass" if i < 18 else "fail", "passed": i < 18, "score": 1.0 if i < 18 else 0.0, "checks_passed": 1 if i < 18 else 0, "checks_total": 1, "telemetry": {}}
+        for i in range(28)
+    ]
+    rec_b = [
+        {"track": "agent", "case_id": f"c{i}", "repeat": 0, "status": "pass" if i < 10 else "fail", "passed": i < 10, "score": 1.0 if i < 10 else 0.0, "checks_passed": 1 if i < 10 else 0, "checks_total": 1, "telemetry": {}}
+        for i in range(28)
+    ]
+    comp = compare_runs(meta, rec_a, meta, rec_b)
+    row = comp["tracks"]["agent"]
+    assert row["paired_n"] == 28
+    assert row["paired_a_only"] == 8
+    assert row["paired_b_only"] == 0
+    assert row["mcnemar_p_value"] < 0.01
+    md = format_comparison_markdown(comp)
+    assert "McNemar p (A/B)" in md
+    assert "0.0078 (8/0)" in md

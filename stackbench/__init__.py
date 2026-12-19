@@ -4,7 +4,7 @@ TRACK_VERSIONS: dict[str, str] = {
     "perf": "2.1.0",
     "reso_pipeline": "2.0.0",
     "git_workflow": "1.0.0",
-    "agent": "3.0.0",
+    "agent": "3.1.0",
     "longctx": "3.0.0",
     "ruler": "1.0.0",
     "legal": "1.0.0",

@@ -29,7 +29,7 @@ def test_v03_version_and_profile_composition(capsys) -> None:
 
     assert fast_by_track["reso_pipeline"] == ["isolated_m6"]
     assert fast_by_track["git_workflow"] == ["fork_merge_conflict"]
-    assert len(fast_by_track["agent"]) == 11
+    assert len(fast_by_track["agent"]) == 17
     assert "longctx" not in fast_by_track
     assert len(fast_by_track["ruler"]) == 8
     assert len(fast_by_track["legal"]) == 10
@@ -59,7 +59,7 @@ def test_v03_version_and_profile_composition(capsys) -> None:
         "continuous_m1_to_m6",
     ]
     assert full_by_track["git_workflow"] == ["fork_merge_conflict"]
-    assert len(full_by_track["agent"]) == 16
+    assert len(full_by_track["agent"]) == 22
     assert len(full_by_track["longctx"]) == 42
     assert len(full_by_track["ruler"]) == 30
     assert len(full_by_track["legal"]) == 20
