@@ -333,9 +333,35 @@ def _execute_browser_tool(
         return {"ok": True, "typed": text}, meta
 
     if name == "press_key":
-        key = str(args.get("key", ""))
+        raw_key = str(args.get("key", "")).strip()
+        key_aliases = {
+            "enter": "Enter",
+            "return": "Enter",
+            "tab": "Tab",
+            "esc": "Escape",
+            "escape": "Escape",
+            "backspace": "Backspace",
+            "delete": "Delete",
+            "space": "Space",
+            "up": "ArrowUp",
+            "down": "ArrowDown",
+            "left": "ArrowLeft",
+            "right": "ArrowRight",
+            "arrowup": "ArrowUp",
+            "arrowdown": "ArrowDown",
+            "arrowleft": "ArrowLeft",
+            "arrowright": "ArrowRight",
+            "pagedown": "PageDown",
+            "pageup": "PageUp",
+            "home": "Home",
+            "end": "End",
+        }
+        key = key_aliases.get(raw_key.lower(), raw_key)
         meta["action_summary"] = f"press_key({key})"
-        page.keyboard.press(key)
+        try:
+            page.keyboard.press(key)
+        except Exception as exc:
+            return {"ok": False, "error": f"invalid_key:{raw_key}", "detail": str(exc)[:160]}, meta
         page.wait_for_timeout(180)
         return {"ok": True, "key": key}, meta
 
@@ -523,8 +549,8 @@ def run_browser_workflow(
             },
         ]
         prev_hash = init_hash
-        consecutive_empty_turns = 0
-        max_empty_turn_retries = 2
+        consecutive_no_tool_turns = 0
+        max_no_tool_retries = 3
 
         try:
             while True:
@@ -622,9 +648,9 @@ def run_browser_workflow(
                     else:
                         stop_reason = "completed"
                     cur_state = page.evaluate(_STATE_JS)
-                    will_retry_empty = (
-                        stop_reason == "empty_response_no_tools"
-                        and consecutive_empty_turns < max_empty_turn_retries
+                    will_retry_no_tool = (
+                        stop_reason in {"empty_response_no_tools", "completed"}
+                        and consecutive_no_tool_turns < max_no_tool_retries
                         and steps < max_steps
                     )
                     append_transcript_record(
@@ -647,25 +673,26 @@ def run_browser_workflow(
                             "misclicks_total": misclicks,
                             "page_state": cur_state,
                             "image_paths": [frame_paths[-1]] if frame_paths else [],
-                            "stop_reason": "empty_response_retry" if will_retry_empty else stop_reason,
+                            "stop_reason": "no_tool_retry" if will_retry_no_tool else stop_reason,
                         },
                     )
-                    if will_retry_empty:
-                        consecutive_empty_turns += 1
+                    if will_retry_no_tool:
+                        consecutive_no_tool_turns += 1
                         messages.append(
                             {
                                 "role": "user",
                                 "content": (
-                                    "Your previous turn produced no valid tool call (often caused by "
-                                    "malformed JSON arguments). Retry your action with a valid browser "
-                                    "tool call and well-formed JSON, or call done() if complete."
+                                    "No browser tool call was executed on your previous turn (if you "
+                                    "attempted a tool call, its JSON arguments may have failed parsing). "
+                                    "Call a browser tool with valid JSON arguments to continue, or call "
+                                    "done() if the task is finished."
                                 ),
                             }
                         )
                         continue
                     break
 
-                consecutive_empty_turns = 0
+                consecutive_no_tool_turns = 0
 
                 done_called = False
                 step_tool_records: list[dict[str, Any]] = []
