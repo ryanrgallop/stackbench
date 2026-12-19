@@ -85,6 +85,7 @@ stackbench compare results/<run_a> results/<run_b>
 stackbench replay results/<run_a> results/<run_b>
 stackbench replay results/<run_a> results/<run_b> --export-html replay.html
 stackbench publish results/<run_a> results/<run_b> --out-dir published/
+stackbench publish results/<run_a> results/<run_b> --out-dir published/ --cards --aspect 16:9
 ```
 
 ## External Task Packs

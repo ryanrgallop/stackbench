@@ -151,6 +151,9 @@ def test_publish_bundle_and_cli(tmp_path: Path, capsys) -> None:
     assert find_leak_violations(bundle["markdown"]) == []
     assert find_leak_violations(bundle["csv"]) == []
     assert find_leak_violations(bundle["charts_json"]) == []
+    assert find_leak_violations(bundle["report_html"]) == []
+    assert "StackBench Report" in bundle["report_html"]
+    assert "Track Macro" in bundle["report_html"]
     assert "model-a" in bundle["markdown"]
     assert len(bundle["charts"]["runs"]) == 2
     assert bundle["charts"]["runs"][0]["perf"]["prefill"][0]["cache_speedup"] == 5.0
@@ -173,6 +176,8 @@ def test_publish_bundle_and_cli(tmp_path: Path, capsys) -> None:
     assert paths["markdown"].is_file()
     assert paths["csv"].is_file()
     assert paths["charts"].is_file()
+    assert paths["report"].is_file()
+    assert find_leak_violations(paths["report"].read_text(encoding="utf-8")) == []
 
     assert cli_main(["list", "--json"]) == 0
     list_out = json.loads(capsys.readouterr().out)

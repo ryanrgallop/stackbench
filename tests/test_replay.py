@@ -164,6 +164,7 @@ def test_replay_server_and_asset_confinement(tmp_path: Path) -> None:
     assert payload["b"]["label"] == "Model-Beta"
     assert len(payload["a"]["steps"]) == 2  # step 0 landing + step 1 action
     assert payload["a"]["steps"][1]["reasoning"] == "Concise click on Search."
+    assert payload["a"]["steps"][1]["swim_kind"] == "edit"
 
     r_img = client.get("/api/asset/a/frames/web_workflow__paragon_mls_export_r0/step_001.png")
     assert r_img.status_code == 200

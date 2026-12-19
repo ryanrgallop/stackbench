@@ -166,8 +166,20 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
-    paths = write_publish_bundle(args.run_dirs, args.out_dir)
-    print(json.dumps({k: str(v) for k, v in paths.items()}, indent=2))
+    paths = write_publish_bundle(
+        args.run_dirs,
+        args.out_dir,
+        render_cards=args.cards,
+        aspect=args.aspect,
+        card_views=_parse_str_csv(args.card_views),
+    )
+    serial: dict[str, object] = {}
+    for k, v in paths.items():
+        if isinstance(v, dict):
+            serial[k] = {ck: str(cv) for ck, cv in v.items()}
+        else:
+            serial[k] = str(v)
+    print(json.dumps(serial, indent=2))
     return 0
 
 
@@ -353,9 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p_cmp.set_defaults(func=_cmd_compare)
 
-    p_pub = sub.add_parser("publish", help="Export sanitized Markdown, CSV, and chart JSON")
+    p_pub = sub.add_parser("publish", help="Export sanitized Markdown, CSV, chart JSON, interactive report.html, and optional PNG social cards")
     p_pub.add_argument("run_dirs", nargs="+")
     p_pub.add_argument("--out-dir", required=True)
+    p_pub.add_argument("--cards", action="store_true", help="Render 2x-DPI PNG social cards via headless Playwright")
+    p_pub.add_argument("--aspect", choices=["16:9", "1:1", "4:5", "9:16"], default="16:9", help="Aspect ratio for rendered PNG cards")
+    p_pub.add_argument("--card-views", default=None, help="Comma-separated card views (heatmap,pareto,contention,swimlane,ruler,legal)")
     p_pub.set_defaults(func=_cmd_publish)
 
     p_rep = sub.add_parser("replay", help="Launch or export the interactive Film Room replay UI for 1 or 2 runs")

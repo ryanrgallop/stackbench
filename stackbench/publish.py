@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from stackbench.report_ui import extract_report_details, render_report_html, render_social_cards
 from stackbench.schema import find_leak_violations, sanitize_obj
 from stackbench.stats import load_run_dir, summarize_records
 
@@ -118,6 +119,7 @@ def _extract_perf_series(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
+    records_by_run: list[list[dict[str, Any]]] = []
     for rdir in run_dirs:
         meta, records = load_run_dir(rdir)
         sanitized_meta = sanitize_obj(meta)
@@ -130,13 +132,21 @@ def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
                 "perf": perf_series,
             }
         )
+        records_by_run.append(records)
 
     markdown = _render_markdown(entries)
     csv_text = _render_csv(entries)
     charts = _render_charts(entries)
     charts_json = json.dumps(sanitize_obj(charts), indent=2, sort_keys=True) + "\n"
+    report_data = extract_report_details(run_dirs, entries, records_by_run)
+    report_html = render_report_html(report_data)
 
-    for label, text in (("summary.md", markdown), ("summary.csv", csv_text), ("charts.json", charts_json)):
+    for label, text in (
+        ("summary.md", markdown),
+        ("summary.csv", csv_text),
+        ("charts.json", charts_json),
+        ("report.html", report_html),
+    ):
         violations = find_leak_violations(text)
         if violations:
             raise ValueError(f"Sanitization guard blocked {label}: {violations}")
@@ -146,10 +156,19 @@ def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
         "csv": csv_text,
         "charts_json": charts_json,
         "charts": charts,
+        "report_html": report_html,
+        "report_data": report_data,
     }
 
 
-def write_publish_bundle(run_dirs: list[Path | str], out_dir: Path | str) -> dict[str, Path]:
+def write_publish_bundle(
+    run_dirs: list[Path | str],
+    out_dir: Path | str,
+    *,
+    render_cards: bool = False,
+    aspect: str = "16:9",
+    card_views: list[str] | None = None,
+) -> dict[str, Any]:
     bundle = build_publish_bundle(run_dirs)
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
@@ -157,11 +176,28 @@ def write_publish_bundle(run_dirs: list[Path | str], out_dir: Path | str) -> dic
     md_path = target / "summary.md"
     csv_path = target / "summary.csv"
     charts_path = target / "charts.json"
+    report_path = target / "report.html"
 
     md_path.write_text(bundle["markdown"], encoding="utf-8")
     csv_path.write_text(bundle["csv"], encoding="utf-8")
     charts_path.write_text(bundle["charts_json"], encoding="utf-8")
-    return {"markdown": md_path, "csv": csv_path, "charts": charts_path}
+    report_path.write_text(bundle["report_html"], encoding="utf-8")
+
+    out: dict[str, Any] = {
+        "markdown": md_path,
+        "csv": csv_path,
+        "charts": charts_path,
+        "report": report_path,
+    }
+    if render_cards:
+        cards = render_social_cards(
+            report_path,
+            target / "cards",
+            aspect=aspect,
+            views=card_views,
+        )
+        out["cards"] = cards
+    return out
 
 
 def _model_label(meta: dict[str, Any]) -> str:

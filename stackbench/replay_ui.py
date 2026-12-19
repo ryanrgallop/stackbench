@@ -90,7 +90,7 @@ def render_replay_html(*, embedded_bundle: dict[str, Any] | None = None) -> str:
     border-radius: 8px;
     padding: 6px 10px;
     font-size: 12.5px;
-    max-width: 340px;
+    max-width: 520px;
     cursor: pointer;
   }}
   .seg {{
@@ -178,8 +178,8 @@ def render_replay_html(*, embedded_bundle: dict[str, Any] | None = None) -> str:
     align-items: flex-start;
     gap: 12px;
   }}
-  .model-title {{ font-size: 16px; font-weight: 600; }}
-  .model-meta {{ font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 2px; }}
+  .model-title {{ font-size: 16px; font-weight: 600; word-break: break-word; }}
+  .model-meta {{ font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-word; }}
 
   .badge {{
     font-family: var(--mono);
@@ -364,6 +364,80 @@ def render_replay_html(*, embedded_bundle: dict[str, Any] | None = None) -> str:
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 18px;
+  }}
+  /* Universal Swimlane & Depth Radar */
+  .swim-card {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }}
+  .swim-legend {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }}
+  .swim-swatch {{
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+    margin-right: 5px;
+  }}
+  .swim-row-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 4px;
+  }}
+  .swim-bar {{
+    height: 22px;
+    background: #0b0e14;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: flex;
+    overflow: hidden;
+    position: relative;
+  }}
+  .swim-seg {{
+    height: 100%;
+    border-right: 1px solid rgba(9, 11, 16, 0.75);
+    cursor: pointer;
+    min-width: 3px;
+  }}
+  .swim-seg:hover {{ opacity: 0.85; outline: 1px solid #fff; z-index: 2; }}
+  .swim-seg.active {{ outline: 2px solid #ffffff; z-index: 3; }}
+  .seg-prefill {{ background: #64748b; }}
+  .seg-read {{ background: #38bdf8; }}
+  .seg-edit {{ background: #f59e0b; }}
+  .seg-test {{ background: #22c55e; }}
+  .seg-error {{ background: #ef4444; }}
+  .seg-summary {{ background: #a78bfa; }}
+  .depth-bar-wrap {{
+    position: relative;
+    height: 22px;
+    background: #0b0e14;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    margin: 6px 0;
+  }}
+  .depth-pin {{
+    position: absolute;
+    top: 3px;
+    width: 9px;
+    height: 14px;
+    border-radius: 3px;
+    transform: translateX(-50%);
   }}
   @media (max-width: 1050px) {{
     .chart-grid {{ grid-template-columns: 1fr; }}
@@ -566,12 +640,81 @@ function bindScorecardHover(container, slotKey) {{
   }});
 }}
 
+function renderSwimlaneStrip(c) {{
+  const runs = [['a', c.a], ['b', c.b]].filter(([, r]) => r);
+  if (!runs.length) return '';
+  const maxTime = Math.max(1, ...runs.map(([, r]) => Number(r.total_s || 1)));
+
+  const rowsHtml = runs.map(([slot, r]) => {{
+    const steps = r.steps || [];
+    const curState = stepFor(r);
+    let segsHtml = '';
+    if (steps.length >= 2) {{
+      let prevT = 0;
+      segsHtml = steps.map((st, idx) => {{
+        const elapsed = Number(st.elapsed_s || 0);
+        const dur = Number(st.step_s || 0) > 0 ? Number(st.step_s) : Math.max(0.3, elapsed - prevT);
+        prevT = Math.max(prevT, elapsed);
+        const pct = Math.max(1.2, (dur / maxTime) * 100);
+        const kind = st.swim_kind || (st.misclick ? 'error' : 'read');
+        const isAct = idx === curState.idx;
+        const pos = syncMode === 'step' ? idx : elapsed;
+        return `<div class="swim-seg seg-${{kind}} ${{isAct ? 'active' : ''}}" style="width:${{pct}}%" data-slot="${{slot}}" data-pos="${{pos}}" title="Step ${{st.step}}: ${{esc(st.phase)}} (${{dur.toFixed(1)}}s)"></div>`;
+      }}).join('');
+    }} else {{
+      const tot = Math.max(0.5, Number(r.total_s || 1));
+      const ttft = Math.min(tot, Number(r.ttft_s || 0));
+      const gen = Math.max(0, tot - ttft);
+      const st0 = steps[0] || {{}};
+      const rTok = Number(st0.reasoning_tokens || 0);
+      const vTok = Number(st0.visible_tokens || 0);
+      const sumTok = Math.max(1, rTok + vTok);
+      const parts = [];
+      if (ttft > 0.05) parts.push(['prefill', ttft, `Prefill / TTFT (${{ttft.toFixed(2)}}s)`]);
+      if (rTok > 0) parts.push(['summary', gen * (rTok / sumTok), `Reasoning (${{rTok}} tok)`]);
+      parts.push([r.status === 'pass' ? 'test' : 'error', Math.max(0.1, rTok > 0 ? gen * (vTok / sumTok) : gen), `Answer (${{r.status}})`]);
+      segsHtml = parts.map(([k, d, tip]) => `<div class="swim-seg seg-${{k}}" style="width:${{(d / maxTime) * 100}}%" data-slot="${{slot}}" data-pos="0" title="${{esc(tip)}}"></div>`).join('');
+    }}
+    return `<div>
+      <div class="swim-row-head">
+        <span><strong>${{esc(r.label)}}</strong> <span style="color:var(--muted);font-family:var(--mono);font-size:11px;">(${{esc(r.hardware)}})</span></span>
+        <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);">${{r.checks_passed}}/${{r.checks_total}} ${{esc(r.status)}} | ${{r.total_s}}s</span>
+      </div>
+      <div class="swim-bar">${{segsHtml}}</div>
+    </div>`;
+  }}).join('');
+
+  return `<div class="swim-card">
+    <div class="swim-legend">
+      <span><span class="swim-swatch seg-prefill"></span>Prefill</span>
+      <span><span class="swim-swatch seg-read"></span>Read / Nav</span>
+      <span><span class="swim-swatch seg-edit"></span>Edit / Click</span>
+      <span><span class="swim-swatch seg-test"></span>Tests / Pass</span>
+      <span><span class="swim-swatch seg-error"></span>Error / Fail</span>
+      <span><span class="swim-swatch seg-summary"></span>Reasoning / Final</span>
+    </div>
+    ${{rowsHtml}}
+  </div>`;
+}}
+
+function bindSwimClicks(container, isWeb) {{
+  container.querySelectorAll('.swim-seg').forEach(seg => {{
+    seg.onclick = () => {{
+      stopPlay();
+      if (isWeb && seg.dataset.slot) webSlot = seg.dataset.slot;
+      cursor = Number(seg.dataset.pos || 0);
+      renderCurrentCase();
+    }};
+  }});
+}}
+
 function renderCodingStage(c) {{
   const root = document.getElementById('stageRoot');
   const runs = [['a', c.a], ['b', c.b]].filter(([, r]) => r);
-  root.innerHTML = `<div class="split ${{runs.length === 1 ? 'single' : ''}}">
+  root.innerHTML = `${{renderSwimlaneStrip(c)}}<div class="split ${{runs.length === 1 ? 'single' : ''}}">
     ${{runs.map(([slot]) => `<div class="card ${{slot}}" id="lane-${{slot}}"></div>`).join('')}}
   </div>`;
+  bindSwimClicks(root, false);
 
   runs.forEach(([slot, run]) => {{
     const el = document.getElementById('lane-' + slot);
@@ -583,6 +726,21 @@ function renderCodingStage(c) {{
     const tot = Number(step.cum_reasoning || 0) + Number(step.cum_visible || 0);
     const thinkPct = tot > 0 ? Math.round((Number(step.cum_reasoning || 0) / tot) * 100) : 0;
 
+    let extraStrip = '';
+    if (c.track === 'ruler' && run.ruler_meta && (run.ruler_meta.positions || []).length) {{
+      const pinCol = run.status === 'pass' ? 'var(--green)' : 'var(--red)';
+      const pins = run.ruler_meta.positions.map(p => `<div class="depth-pin" style="left:${{p * 100}}%;background:${{pinCol}};" title="Position ${{(p * 100).toFixed(1)}}%"></div>`).join('');
+      extraStrip = `<div style="font-family:var(--mono);font-size:11.5px;color:var(--muted);">RULER Context Depth Map (0% to 100%, actual prompt: ${{run.ruler_meta.actual_prompt_tokens || 'n/a'}} tok)</div><div class="depth-bar-wrap">${{pins}}</div>`;
+    }} else if (c.track === 'legal' && run.legal_meta) {{
+      const lm = run.legal_meta;
+      extraStrip = `<div class="metrics-line" style="border-bottom:none;padding-bottom:0;">
+        <span>Presence F1 <strong>${{lm.presence_f1 ?? 'n/a'}}</strong></span>
+        <span>Grounded Recall <strong>${{lm.grounded_recall ?? 'n/a'}}</strong></span>
+        <span>Abstention <strong>${{lm.abstention_accuracy ?? 'n/a'}}</strong></span>
+        <span>Hallucinated <strong>${{lm.hallucinated_quotes ?? 0}}</strong></span>
+      </div>`;
+    }}
+
     let bodyHtml = '';
     if (focusMode === 'trace') {{
       const txt = step.reasoning || step.assistant_text ||
@@ -591,7 +749,7 @@ function renderCodingStage(c) {{
         <div class="focus-kicker"><span>Thinking Trace</span><span>+${{step.reasoning_tokens || 0}} tok on step ${{step.step}}</span></div>
         <div class="prose-trace">${{esc(txt)}}</div>
       `;
-    }} else if (focusMode === 'scorecard') {{
+    }} else if (focusMode === 'scorecard' || (c.track === 'legal' && focusMode === 'action' && Object.keys(run.checks || {{}}).length >= 20)) {{
       bodyHtml = renderScorecardContent(run, slot);
     }} else {{
       const tcs = step.tool_calls || [];
@@ -632,6 +790,7 @@ function renderCodingStage(c) {{
         <span>Clock <strong>${{fmtTime(step.elapsed_s)}}</strong></span>
         <span>Speed <strong>${{step.decode_tok_s || 0}} tok/s</strong></span>
       </div>
+      ${{extraStrip}}
       <div class="think-bar-wrap">
         <div class="think-bar-head">
           <span>Thinking ${{thinkPct}}% (${{Number(step.cum_reasoning || 0).toLocaleString()}} tok)</span>
@@ -644,7 +803,7 @@ function renderCodingStage(c) {{
       </div>
       <div class="focus-box">${{bodyHtml}}</div>
     `;
-    if (focusMode === 'scorecard') bindScorecardHover(el, slot);
+    if (focusMode === 'scorecard' || (c.track === 'legal' && focusMode === 'action')) bindScorecardHover(el, slot);
   }});
 }}
 
@@ -684,7 +843,7 @@ function renderWebWorkflowStage(c) {{
       <div class="prose-trace">${{esc(step.reasoning || step.assistant_text || '(No reasoning trace on this step)')}}</div>
     `;
 
-  root.innerHTML = `<div class="stage-grid">
+  root.innerHTML = `${{renderSwimlaneStrip(c)}}<div class="stage-grid">
     <div class="card" style="padding:14px;">
       ${{slotSwitch}}
       <div class="screen-frame">
@@ -708,6 +867,7 @@ function renderWebWorkflowStage(c) {{
       <div class="focus-box">${{sideBody}}</div>
     </div>
   </div>`;
+  bindSwimClicks(root, true);
 
   if (hasB) {{
     document.getElementById('wfSlotA').onclick = () => {{ webSlot = 'a'; cursor = 0; renderCurrentCase(); }};

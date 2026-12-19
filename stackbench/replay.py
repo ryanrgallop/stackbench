@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from stackbench.publish import _extract_perf_series
 from stackbench.replay_ui import render_replay_html
+from stackbench.report_ui import _step_kind
 from stackbench.schema import find_leak_violations, sanitize_obj
 from stackbench.stats import load_run_dir
 
@@ -350,6 +351,15 @@ def _build_run_case_payload(
                 "cum_reasoning": cum_r,
                 "cum_visible": cum_v,
                 "phase": phase,
+                "swim_kind": _step_kind(
+                    track,
+                    {
+                        "phase": phase,
+                        "action_summary": row.get("action_summary"),
+                        "tool_calls": tcs,
+                        "misclick": bool(row.get("misclick")),
+                    },
+                ),
                 "action_summary": row.get("action_summary"),
                 "reasoning": str(row.get("reasoning") or ""),
                 "assistant_text": _trim(row.get("assistant_text") or "", 1400),
@@ -377,6 +387,37 @@ def _build_run_case_payload(
     checks = details.get("checks") if isinstance(details.get("checks"), dict) else {}
     checks_passed = sum(1 for v in checks.values() if v) if checks else int(rec.get("checks_passed") or 0)
     checks_total = len(checks) if checks else int(rec.get("checks_total") or 0)
+    tel = rec.get("telemetry") or {}
+
+    ruler_meta: dict[str, Any] | None = None
+    if track == "ruler":
+        smeta = details.get("sample_metadata") or {}
+        positions: list[float] = []
+        if isinstance(smeta.get("target_depths"), list):
+            positions = [float(p) for p in smeta["target_depths"]]
+        elif isinstance(smeta.get("needle_depths"), list):
+            positions = [float(p) for p in smeta["needle_depths"]]
+        elif isinstance(smeta.get("needle_depths"), dict):
+            positions = sorted(float(p) for p in smeta["needle_depths"].values())
+        elif isinstance(smeta.get("needle_depth_frac"), (int, float)):
+            positions = [float(smeta["needle_depth_frac"])]
+        ruler_meta = {
+            "task": details.get("task"),
+            "target_tokens": details.get("target_tokens"),
+            "actual_prompt_tokens": details.get("actual_prompt_tokens"),
+            "positions": positions,
+        }
+
+    legal_meta: dict[str, Any] | None = None
+    if track == "legal":
+        legal_meta = {
+            "contract_title": details.get("contract_title"),
+            "estimated_tokens": details.get("estimated_tokens"),
+            "presence_f1": details.get("presence_f1"),
+            "grounded_recall": details.get("grounded_recall"),
+            "abstention_accuracy": details.get("abstention_accuracy"),
+            "hallucinated_quotes": details.get("hallucinated_quotes", 0),
+        }
 
     payload = sanitize_obj(
         {
@@ -384,15 +425,19 @@ def _build_run_case_payload(
             "label": _model_label(meta),
             "hardware": _hardware_label(meta),
             "status": rec.get("status"),
+            "stop_reason": rec.get("stop_reason"),
             "checks_passed": checks_passed,
             "checks_total": checks_total,
             "checks": checks,
             "failure_reasons": details.get("failure_reasons") or [],
             "trajectory": details.get("trajectory") or [],
-            "total_s": round(float((rec.get("telemetry") or {}).get("total_s") or 0.0), 1),
+            "total_s": round(float(tel.get("total_s") or 0.0), 1),
+            "ttft_s": round(float(tel.get("ttft_s") or 0.0), 2),
             "initial_image_url": initial_image_url,
             "markers": markers,
             "steps": steps,
+            "ruler_meta": ruler_meta,
+            "legal_meta": legal_meta,
         }
     )
     return payload, sanitize_obj(objective)
