@@ -621,3 +621,33 @@ def test_stateful_seeded_agent_cases_oracle_and_traps() -> None:
         ],
     )
     assert all(w6.grade(tx6).values())
+
+
+def test_stateful_agent_case_run_smoke(tmp_path) -> None:
+    from stackbench.client import ChatResponse
+    from stackbench.packs import RunContext
+    from stackbench.schema import StepTelemetry
+    from stackbench.tracks.agent.stateful import build_stateful_agent_cases
+
+    class _StubClient:
+        def chat(self, *args, **kwargs) -> ChatResponse:
+            return ChatResponse(
+                content="No action taken.",
+                reasoning="",
+                tool_calls=[],
+                telemetry=StepTelemetry(
+                    prompt_tokens=10,
+                    completion_tokens=4,
+                    ttft_s=0.01,
+                    total_s=0.02,
+                    finish_reason="stop",
+                ),
+            )
+
+    ctx = RunContext(repeat=0, seed=None, temperature=None, profile="fast", extra={"transcripts_dir": str(tmp_path)})
+    for case in build_stateful_agent_cases():
+        res = case.run(_StubClient(), ctx)
+        assert res.status in {"pass", "fail"}
+        assert res.checks_total >= 4
+        assert res.completed_cleanly is True
+
