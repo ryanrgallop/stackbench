@@ -284,8 +284,13 @@ def _execute_browser_tool(
     }
 
     if name == "click":
-        x = float(args.get("x", -1))
-        y = float(args.get("y", -1))
+        try:
+            x = float(args.get("x", -1))
+            y = float(args.get("y", -1))
+        except (TypeError, ValueError):
+            meta["hit_interactive"] = False
+            meta["misclick"] = True
+            return {"ok": False, "error": "invalid_coordinates", "misclick": True}, meta
         double = bool(args.get("double", False))
         meta["click_x"] = round(x, 1)
         meta["click_y"] = round(y, 1)
@@ -335,9 +340,12 @@ def _execute_browser_tool(
         return {"ok": True, "key": key}, meta
 
     if name == "scroll":
-        dy = int(args.get("dy", 400))
-        x = float(args.get("x", 500))
-        y = float(args.get("y", 500))
+        try:
+            dy = int(float(args.get("dy", 400)))
+            x = float(args.get("x", 500))
+            y = float(args.get("y", 500))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid_scroll_args"}, meta
         px, py = _norm_to_px(max(0.0, min(1000.0, x)), max(0.0, min(1000.0, y)))
         meta["action_summary"] = f"scroll(dy={dy})"
         page.mouse.move(px, py)
@@ -346,8 +354,13 @@ def _execute_browser_tool(
         return {"ok": True, "dy": dy}, meta
 
     if name == "select_option":
-        x = float(args.get("x", -1))
-        y = float(args.get("y", -1))
+        try:
+            x = float(args.get("x", -1))
+            y = float(args.get("y", -1))
+        except (TypeError, ValueError):
+            meta["hit_interactive"] = False
+            meta["misclick"] = True
+            return {"ok": False, "error": "invalid_coordinates", "misclick": True}, meta
         label = str(args.get("label", ""))
         meta["click_x"] = round(x, 1)
         meta["click_y"] = round(y, 1)
