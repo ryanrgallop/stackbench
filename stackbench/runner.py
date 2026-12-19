@@ -145,7 +145,16 @@ def run_benchmark(
     jobs: list[JobSpec] = []
     profile_defaults = PROFILE_REPEATS.get(profile, {})
     for case in selected_cases:
-        n_repeats = repeats if repeats is not None else profile_defaults.get(case.track, 1)
+        if repeats is not None:
+            n_repeats = repeats
+        elif (
+            profile == "fast"
+            and case.track == "agent"
+            and getattr(getattr(case, "spec", None), "severity", None) == "safety"
+        ):
+            n_repeats = 1
+        else:
+            n_repeats = profile_defaults.get(case.track, 1)
         for r in range(n_repeats):
             job = JobSpec(case=case, repeat=r, seed=repeat_seed(r))
             if job.key in completed_keys:

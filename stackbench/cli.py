@@ -32,9 +32,11 @@ def _parse_str_csv(raw: str | None) -> list[str] | None:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    explicit_longctx = bool(args.track and "longctx" in args.track)
     reg = build_registry(
         profile=args.profile,
         pack_dirs=args.pack_dir,
+        include_longctx=True if explicit_longctx else None,
         include_long=args.include_long,
         reso_mode=args.mode,
         include_vision=not args.no_vision,
@@ -69,6 +71,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     anchor_langs = _parse_str_csv(args.languages)
+    explicit_longctx = bool(args.track and "longctx" in args.track)
     reg = build_registry(
         profile=args.profile,
         pack_dirs=args.pack_dir,
@@ -76,6 +79,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         perf_concurrencies=_parse_int_csv(args.perf_concurrencies),
         longctx_depths=_parse_int_csv(args.longctx_depths),
         ruler_depths=_parse_int_csv(args.ruler_depths),
+        include_longctx=True if explicit_longctx else None,
         include_long=args.include_long,
         reso_mode=args.mode,
         include_vision=not args.no_vision,

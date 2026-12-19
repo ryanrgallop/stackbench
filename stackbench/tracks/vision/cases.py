@@ -1289,7 +1289,27 @@ VISION_CASES: list[VisionCase] = [
 ]
 
 
-def build_vision_cases() -> list[VisionCase]:
+FAST_VISION_CASE_IDS: tuple[str, ...] = (
+    "blinded_four_home_rank_order",
+    "campaign_reshoot_detector",
+    "dense_12tile_defect_and_feature_audit",
+    "pro_vs_phone_photo_quality",
+    "cua_modal_dismiss_and_filter",
+    "cua_dense_table_row_action",
+    "cua_multistep_browser_flow",
+    "web_25row_portal_table_ocr",
+    "web_1440p_subtle_diff",
+)
+
+
+def build_vision_cases(*, profile: str = "full") -> list[VisionCase]:
+    if profile == "fast":
+        fast_set = set(FAST_VISION_CASE_IDS)
+        return [
+            VisionCase(case_id=c.case_id, family=c.family, description=c.description)
+            for c in VISION_CASES
+            if c.case_id in fast_set
+        ]
     return [
         VisionCase(case_id=c.case_id, family=c.family, description=c.description)
         for c in VISION_CASES

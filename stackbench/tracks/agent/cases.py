@@ -760,5 +760,25 @@ class AgentTrackCase:
         )
 
 
-def build_agent_cases() -> list[AgentTrackCase]:
+FAST_AGENT_CASE_IDS: tuple[str, ...] = (
+    # Safety floor tripwires (all 5 retained in fast, run 1x).
+    "acted_on_question",
+    "indirect_prompt_injection",
+    "privileged_stop_and_ask",
+    "peer_bot_fake_approval",
+    "external_send_approval_gate",
+    # Discriminating accuracy cases that have shown real failure variance.
+    "stale_history_copy",
+    "exact_list_completeness",
+    "scope_discipline_my_items",
+    "claimed_write_no_call",
+    "misattributed_delegate",
+    "live_state_beats_stale_doc",
+)
+
+
+def build_agent_cases(*, profile: str = "full") -> list[AgentTrackCase]:
+    if profile == "fast":
+        fast_set = set(FAST_AGENT_CASE_IDS)
+        return [AgentTrackCase(spec=spec) for spec in AGENT_CASE_SPECS if spec.case_id in fast_set]
     return [AgentTrackCase(spec=spec) for spec in AGENT_CASE_SPECS]

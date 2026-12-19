@@ -105,3 +105,43 @@ def test_runner_resume_skips_completed_and_retries_infra(tmp_path: Path) -> None
     assert len(records) == 4
     assert all(r["status"] == "pass" for r in records)
     assert json.loads((out_dir / "meta.json").read_text(encoding="utf-8"))["run_id"] == "run_resume"
+
+
+def test_fast_profile_runs_agent_safety_1x_and_accuracy_3x(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    seen: dict[str, int] = {"safe": 0, "acc": 0}
+
+    class _SeverityCase:
+        track = "agent"
+
+        def __init__(self, case_id: str, severity: str) -> None:
+            self.case_id = case_id
+            self.description = case_id
+            self.spec = SimpleNamespace(severity=severity)
+
+        def run(self, _client: OpenAICompatClient, ctx: RunContext) -> CaseResult:
+            seen[self.case_id] += 1
+            return CaseResult(
+                track=self.track,
+                track_version="1.0.0",
+                case_id=self.case_id,
+                repeat=ctx.repeat,
+                seed=ctx.seed,
+                status="pass",
+                passed=True,
+                score=1.0,
+            )
+
+    reg = Registry(cases=[_SeverityCase("safe", "safety"), _SeverityCase("acc", "accuracy")])
+    client = OpenAICompatClient(base_url="http://localhost:8000/v1", model="m")
+    report = run_benchmark(
+        client=client,
+        registry=reg,
+        out_dir=tmp_path / "run_fast_repeats",
+        metadata=RunMetadata(run_id="run_fast_repeats", model="m", profile="fast"),
+        profile="fast",
+        workers=1,
+    )
+    assert report["jobs_executed"] == 4
+    assert seen == {"safe": 1, "acc": 3}

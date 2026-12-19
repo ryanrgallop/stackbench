@@ -951,9 +951,6 @@ FAST_STRUCTURED_CASE_IDS: tuple[str, ...] = (
     "multi_source_contact_dossier",
     "dirty_25row_export_audit",
     "calendar_business_day_dst_matrix",
-    "longform_data_grounded_brief",
-    "synthetic_reso_remark_extraction",
-    "hierarchical_diff_patch_json",
 )
 
 

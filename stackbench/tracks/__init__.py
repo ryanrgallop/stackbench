@@ -54,6 +54,7 @@ def build_registry(
     perf_concurrencies: list[int] | None = None,
     longctx_depths: list[int] | None = None,
     ruler_depths: list[int] | None = None,
+    include_longctx: bool | None = None,
     include_long: bool = False,
     reso_mode: str | None = None,
     include_vision: bool = True,
@@ -73,8 +74,10 @@ def build_registry(
     )
     reg.cases.extend(build_reso_cases(profile=profile, mode=reso_mode))
     reg.cases.extend(build_git_workflow_cases())
-    reg.cases.extend(build_agent_cases())
-    reg.cases.extend(build_longctx_cases(profile=profile, depths=longctx_depths, include_long=include_long))
+    reg.cases.extend(build_agent_cases(profile=profile))
+    want_longctx = (profile != "fast") if include_longctx is None else include_longctx
+    if want_longctx:
+        reg.cases.extend(build_longctx_cases(profile=profile, depths=longctx_depths, include_long=include_long))
     reg.cases.extend(
         build_ruler_cases(
             profile=profile,
@@ -86,7 +89,7 @@ def build_registry(
         reg.cases.extend(build_legal_cases(profile=profile))
     reg.cases.extend(build_structured_cases(profile=profile))
     if include_vision:
-        reg.cases.extend(build_vision_cases())
+        reg.cases.extend(build_vision_cases(profile=profile))
     if include_web_workflow:
         reg.cases.extend(build_web_workflow_cases())
     reg.cases.extend(
