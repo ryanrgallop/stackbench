@@ -119,6 +119,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cua_coords=args.cua_coords,
         tp=args.tp,
         context_window=args.context_window,
+        weights_gb=args.weights_gb,
+        peak_memory_gb=args.peak_memory_gb,
     )
 
     extra: dict[str, object] = {"sandbox": args.sandbox, "cua_coords": args.cua_coords}
@@ -353,6 +355,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--tp", type=int, default=1)
     p_run.add_argument("--context-window", type=int, default=0)
+    p_run.add_argument("--weights-gb", type=float, default=None, help="Loaded model weights memory footprint in GB")
+    p_run.add_argument(
+        "--peak-memory-gb",
+        type=float,
+        default=None,
+        help="Peak active memory footprint (weights + KV cache + runtime) in GB",
+    )
     p_run.set_defaults(func=_cmd_run)
 
     p_val = sub.add_parser("validate", help="Run zero-token harness validation")

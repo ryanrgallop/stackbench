@@ -16,6 +16,8 @@ ASPECT_VIEWPORTS: dict[str, tuple[int, int]] = {
 _CARD_VIEWS: tuple[str, ...] = (
     "heatmap",
     "pareto",
+    "memory",
+    "memory_speed",
     "contention",
     "swimlane",
     "ruler",
@@ -199,6 +201,9 @@ def extract_report_details(
                 "hardware_profile": meta.get("hardware_profile") or "unspecified",
                 "engine": meta.get("engine") or "unspecified",
                 "quant": meta.get("quant") or "unspecified",
+                "kv_quant": meta.get("kv_quant") or "unspecified",
+                "weights_gb": meta.get("weights_gb"),
+                "peak_memory_gb": meta.get("peak_memory_gb"),
                 "reasoning_effort": meta.get("reasoning_effort", "default"),
                 "overall": summary["overall"],
                 "tracks": summary["tracks"],
@@ -785,6 +790,7 @@ def render_report_html(report_data: dict[str, Any]) -> str:
   <div class="tabs" id="viewTabs">
     <button class="active" data-view="heatmap">Results: Heatmap</button>
     <button data-view="pareto">Results: Quality vs Speed</button>
+    <button data-view="memory">Results: Memory Footprint</button>
     <button data-view="contention">Results: Perf &amp; Contention</button>
     <button data-view="swimlane">Test: Swimlane</button>
     <button data-view="ruler">Test: RULER Depth</button>
@@ -818,6 +824,7 @@ let heatmapMode = 'pillars';
 let hwFilter = 'all';
 let paretoX = 'c1';
 let paretoY = 'four_pillar';
+let memoryY = 'four_pillar';
 let swimCaseIdx = 0;
 let swimTrackFilter = 'all';
 let swimTimer = null;
@@ -1093,6 +1100,156 @@ function renderPareto() {{
       <div class="grid-2" style="margin-top:12px;gap:8px;">${{legendItems}}</div>
     </div>
     <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect 4-pillar clean scores, text/code score, isolated c=1 tok/s, depth tok/s, c=4 aggregate, and reasoning share.</div>
+  `;
+}}
+
+function renderMemory(forcedY) {{
+  const allRuns = DATA.runs || [];
+  const hws = uniqueHardware();
+  if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
+  const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
+  const sm = DATA.shared_meta || {{ shared_cases: 0, mismatched: false }};
+  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
+  const yMode = forcedY || memoryY;
+  const isSpeed = yMode === 'c1_speed';
+
+  const pts = runs
+    .map(r => {{
+      const wgb = typeof r.weights_gb === 'number' && r.weights_gb > 0 ? r.weights_gb : null;
+      const pgb = typeof r.peak_memory_gb === 'number' && r.peak_memory_gb > 0 ? r.peak_memory_gb : null;
+      const xBase = wgb ?? pgb;
+      if (xBase === null) return null;
+      const xPeak = pgb !== null && pgb > xBase ? pgb : null;
+      const rv = runView(r);
+      const ps = r.perf_summary || {{}};
+      let yVal = null;
+      if (isSpeed) {{
+        yVal = typeof ps.c1_decode_tok_s === 'number' ? ps.c1_decode_tok_s : r.overall.median_decode_tok_s;
+      }} else if (yMode === 'four_pillar' && typeof rv.composites.four_pillar_pct === 'number') {{
+        yVal = rv.composites.four_pillar_pct;
+      }} else if (yMode === 'text_code' && typeof rv.composites.text_code_pct === 'number') {{
+        yVal = rv.composites.text_code_pct;
+      }} else {{
+        yVal = rv.overall.checks_total ? (100 * rv.overall.checks_passed) / rv.overall.checks_total : 0;
+      }}
+      if (typeof yVal !== 'number' || yVal <= 0) return null;
+      return {{
+        idx: allRuns.indexOf(r),
+        label: r.label,
+        hw: r.hardware_profile,
+        engine: r.engine,
+        quant: r.quant,
+        kvQuant: r.kv_quant || 'unspecified',
+        wgb,
+        pgb,
+        xBase,
+        xPeak,
+        yVal,
+        color: COLORS[allRuns.indexOf(r) % COLORS.length],
+      }};
+    }})
+    .filter(Boolean)
+    .map((p, i) => ({{ ...p, num: i + 1 }}));
+
+  if (!pts.length) {{
+    return `<div class="stage-head"><h1 class="stage-title">Memory Footprint vs ${{isSpeed ? 'Speed' : 'Intelligence'}}</h1></div>
+      <div class="empty-state">No memory footprint metadata (weights_gb / peak_memory_gb) recorded on these runs yet. Pass --weights-gb and --peak-memory-gb to stackbench run.</div>`;
+  }}
+
+  const W = 900, H = 350, padL = 68, padR = 36, padT = 30, padB = 46;
+  const maxDataX = Math.max(...pts.map(p => p.xPeak ?? p.xBase));
+  const tiers = [32, 64, 128, 256, 512].filter(t => t <= maxDataX * 1.35);
+  const maxX = Math.max(maxDataX * 1.12, tiers.length ? tiers[tiers.length - 1] * 1.05 : 64);
+  const minX = 0;
+
+  let minY = 0, maxY = 100;
+  if (isSpeed) {{
+    maxY = Math.max(20, Math.ceil((Math.max(...pts.map(p => p.yVal)) * 1.15) / 20) * 20);
+    minY = 0;
+  }} else {{
+    const minDataY = Math.min(...pts.map(p => p.yVal));
+    minY = Math.max(0, Math.floor(minDataY / 5) * 5 - 5);
+    maxY = 100;
+  }}
+
+  const sx = v => padL + ((v - minX) / Math.max(1, maxX - minX)) * (W - padL - padR);
+  const sy = v => H - padB - ((v - minY) / Math.max(1, maxY - minY)) * (H - padT - padB);
+
+  const yTickVals = [minY, Math.round((minY + maxY) / 2), maxY];
+  const gridY = yTickVals.map(v => `
+    <line x1="${{padL}}" y1="${{sy(v)}}" x2="${{W - padR}}" y2="${{sy(v)}}" stroke="#252c3c" stroke-dasharray="3,3" />
+    <text x="${{padL - 10}}" y="${{sy(v) + 4}}" text-anchor="end" fill="#8b95a9" font-size="11" font-family="monospace">${{isSpeed ? `${{v}}` : `${{v}}%`}}</text>
+  `).join('');
+
+  const tierLines = tiers.map(t => `
+    <line x1="${{sx(t)}}" y1="${{padT}}" x2="${{sx(t)}}" y2="${{H - padB}}" stroke="#2d374e" stroke-dasharray="4,4" />
+    <text x="${{sx(t)}}" y="${{padT - 8}}" text-anchor="middle" fill="#64748b" font-size="10.5" font-family="monospace">${{t}} GB</text>
+  `).join('');
+
+  const xAxisTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {{
+    const v = Math.round(minX + (maxX - minX) * f);
+    return `<text x="${{sx(v)}}" y="${{H - padB + 18}}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${{v}} GB</text>`;
+  }}).join('');
+
+  const nodes = pts.map(p => {{
+    const cx = sx(p.xBase);
+    const cy = sy(p.yVal);
+    const px = p.xPeak !== null ? sx(p.xPeak) : cx;
+    const rangeSvg = p.xPeak !== null ? `
+      <line x1="${{cx}}" y1="${{cy}}" x2="${{px}}" y2="${{cy}}" stroke="${{p.color}}" stroke-width="3.5" stroke-opacity="0.6" stroke-linecap="round" />
+      <circle cx="${{px}}" cy="${{cy}}" r="6.5" fill="#0d1118" stroke="${{p.color}}" stroke-width="2.4" />
+    ` : '';
+    const kvNote = p.xPeak !== null ? ` -> ${{p.xPeak.toFixed(1)}} GB peak (+${{(p.xPeak - p.xBase).toFixed(1)}} GB KV/runtime)` : '';
+    return `<g class="mem-node" data-idx="${{p.idx}}" style="cursor:pointer;">
+      ${{rangeSvg}}
+      <circle cx="${{cx}}" cy="${{cy}}" r="12" fill="#0d1118" />
+      <circle cx="${{cx}}" cy="${{cy}}" r="12" fill="${{p.color}}" fill-opacity="0.30" stroke="${{p.color}}" stroke-width="2.2" />
+      <text x="${{cx}}" y="${{cy + 4}}" text-anchor="middle" fill="#eef2f8" font-size="11.5" font-weight="700" font-family="monospace">${{p.num}}</text>
+      <title>#${{p.num}} ${{esc(p.label)}}: ${{p.xBase.toFixed(1)}} GB loaded${{kvNote}}</title>
+    </g>`;
+  }}).join('');
+
+  const legendItems = pts.map(p => {{
+    const yStr = isSpeed ? `${{p.yVal.toFixed(1)}} tok/s` : `${{p.yVal.toFixed(1)}}%`;
+    const memStr = p.xPeak !== null
+      ? `${{p.xBase.toFixed(1)}} → ${{p.xPeak.toFixed(1)}} GB (+${{(p.xPeak - p.xBase).toFixed(1)}})`
+      : `${{p.xBase.toFixed(1)}} GB`;
+    return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:6px 10px;background:#12161f;border:1px solid #252c3c;border-radius:6px;font-size:12px;">
+      <span style="word-break:break-word;"><span class="swatch" style="background:${{p.color}};margin-right:7px;"></span><strong>#${{p.num}}</strong> ${{esc(p.label)}} <span class="panel-sub">(${{esc(p.hw)}})</span></span>
+      <span style="font-family:var(--mono);color:var(--muted);white-space:nowrap;">${{yStr}} | ${{memStr}}</span>
+    </div>`;
+  }}).join('');
+
+  const hwOpts = ['all', ...hws].map(h => `<option value="${{esc(h)}}" ${{hwFilter === h ? 'selected' : ''}}>${{h === 'all' ? 'All Hardware' : h}}</option>`).join('');
+  const yLabel = isSpeed
+    ? 'Isolated Decode Speed (perf c=1, tok/s)'
+    : (yMode === 'four_pillar' ? '4-Pillar Avg (clean %)' : (yMode === 'text_code' ? 'Text/Code 3-Pillar (clean %)' : 'Raw Checks (%)'));
+  const title = isSpeed ? 'Memory Footprint vs Decode Speed' : 'Memory Footprint vs Intelligence';
+
+  return `
+    <div class="stage-head">
+      <h1 class="stage-title">${{title}}</h1>
+      <div class="stage-meta">● Loaded weights (GB)  ──○ Peak active memory (weights + KV/runtime)</div>
+    </div>
+    <div class="controls-row interactive-only">
+      <select class="ctrl-select" id="memHwSel">${{hwOpts}}</select>
+      <button class="btn ${{yMode === 'four_pillar' ? 'active' : ''}}" id="btnMem4P">Y: 4-Pillar %</button>
+      <button class="btn ${{yMode === 'text_code' ? 'active' : ''}}" id="btnMem3P">Y: Text/Code %</button>
+      <button class="btn ${{yMode === 'c1_speed' ? 'active' : ''}}" id="btnMemSpd">Y: Decode Speed (c=1)</button>
+      ${{canShared && !isSpeed ? `<button class="btn ${{scoreScope === 'shared' ? 'active' : ''}}" id="btnMemShared">${{scoreScope === 'shared' ? 'Shared Only: ON' : 'Shared Only: OFF'}}</button>` : ''}}
+    </div>
+    <div class="panel">
+      <div class="panel-sub" style="margin-bottom:8px;">Y-axis: ${{yLabel}}. Dashed lines mark common local RAM/VRAM tiers (32, 64, 128, 256, 512 GB).</div>
+      <svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;display:block;">
+        ${{gridY}}${{tierLines}}${{xAxisTicks}}
+        <text x="${{(padL + W - padR) / 2}}" y="${{H - 10}}" text-anchor="middle" fill="#8b95a9" font-size="12" font-family="monospace">Memory Footprint (GB) — Loaded Weights ● to Peak Active ○</text>
+        ${{nodes}}
+      </svg>
+      <div class="grid-2" style="margin-top:12px;gap:8px;">${{legendItems}}</div>
+    </div>
+    <div class="inspector interactive-only" id="memDetail">Click any model marker above to inspect loaded weights, peak active memory, KV/runtime overhead, and scores.</div>
   `;
 }}
 
@@ -1436,6 +1593,34 @@ function render() {{
           `${{r.label}} (${{r.hardware_profile}}, ${{r.engine}} / ${{r.quant}})\\n` +
           `4-Pillar Avg: ${{rv.composites.four_pillar_pct ?? 'n/a'}}% | Text/Code (3P): ${{rv.composites.text_code_pct ?? 'n/a'}}% | Raw Checks: ${{rv.overall.checks_passed}}/${{rv.overall.checks_total}} (${{rawPct}}%)\\n` +
           `Perf c=1: ${{ps.c1_decode_tok_s ?? 'n/a'}} tok/s | Depth c=1: ${{ps.depth_decode_tok_s ?? 'n/a'}} tok/s | c=4 Agg: ${{ps.c4_aggregate_tok_s ?? 'n/a'}} tok/s | Eval Load: ${{Number(r.overall.median_decode_tok_s || 0).toFixed(1)}} tok/s | Reasoning: ${{(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}}%`;
+      }};
+    }});
+  }} else if (activeView === 'memory' || activeView === 'memory_speed') {{
+    const forced = activeView === 'memory_speed' ? 'c1_speed' : null;
+    stage.innerHTML = renderMemory(forced);
+    const hwSel = document.getElementById('memHwSel');
+    if (hwSel) hwSel.onchange = e => {{ hwFilter = e.target.value; render(); }};
+    const b4 = document.getElementById('btnMem4P');
+    const b3 = document.getElementById('btnMem3P');
+    const bSp = document.getElementById('btnMemSpd');
+    const bSh = document.getElementById('btnMemShared');
+    if (b4) b4.onclick = () => {{ activeView = 'memory'; memoryY = 'four_pillar'; render(); }};
+    if (b3) b3.onclick = () => {{ activeView = 'memory'; memoryY = 'text_code'; render(); }};
+    if (bSp) bSp.onclick = () => {{ activeView = 'memory'; memoryY = 'c1_speed'; render(); }};
+    if (bSh) bSh.onclick = () => {{ scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); }};
+    stage.querySelectorAll('.mem-node').forEach(node => {{
+      node.onclick = () => {{
+        const r = DATA.runs[Number(node.dataset.idx)];
+        const rv = runView(r);
+        const ps = r.perf_summary || {{}};
+        const wStr = typeof r.weights_gb === 'number' ? `${{r.weights_gb.toFixed(1)}} GB` : 'n/a';
+        const pStr = typeof r.peak_memory_gb === 'number' ? `${{r.peak_memory_gb.toFixed(1)}} GB` : 'n/a';
+        const delta = (typeof r.weights_gb === 'number' && typeof r.peak_memory_gb === 'number')
+          ? `+${{(r.peak_memory_gb - r.weights_gb).toFixed(1)}} GB` : 'n/a';
+        document.getElementById('memDetail').textContent =
+          `${{r.label}} (${{r.hardware_profile}}, ${{r.engine}} / ${{r.quant}}, KV: ${{r.kv_quant || 'unspecified'}})\\n` +
+          `Loaded Weights: ${{wStr}} | Peak Active Memory: ${{pStr}} | KV + Runtime Overhead: ${{delta}}\\n` +
+          `4-Pillar: ${{rv.composites.four_pillar_pct ?? 'n/a'}}% | Text/Code (3P): ${{rv.composites.text_code_pct ?? 'n/a'}}% | Perf c=1: ${{ps.c1_decode_tok_s ?? 'n/a'}} tok/s`;
       }};
     }});
   }} else if (activeView === 'contention') {{

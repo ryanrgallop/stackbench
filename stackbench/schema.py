@@ -135,6 +135,8 @@ class RunMetadata:
     cua_coords: str = "norm1000"
     tp: int = 1
     context_window: int = 0
+    weights_gb: float | None = None
+    peak_memory_gb: float | None = None
     sampling: dict[str, Any] = field(default_factory=dict)
     endpoint_kind: str = "localhost"
 
