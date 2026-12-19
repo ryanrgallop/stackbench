@@ -289,8 +289,11 @@ def _execute_browser_tool(
             y = float(args.get("y", -1))
         except (TypeError, ValueError):
             meta["hit_interactive"] = False
-            meta["misclick"] = True
-            return {"ok": False, "error": "invalid_coordinates", "misclick": True}, meta
+            meta["misclick"] = False
+            return {
+                "ok": False,
+                "error": "invalid_coordinates: x and y must be plain numbers between 0 and 1000, not arrays or strings",
+            }, meta
         double = bool(args.get("double", False))
         meta["click_x"] = round(x, 1)
         meta["click_y"] = round(y, 1)
@@ -385,8 +388,11 @@ def _execute_browser_tool(
             y = float(args.get("y", -1))
         except (TypeError, ValueError):
             meta["hit_interactive"] = False
-            meta["misclick"] = True
-            return {"ok": False, "error": "invalid_coordinates", "misclick": True}, meta
+            meta["misclick"] = False
+            return {
+                "ok": False,
+                "error": "invalid_coordinates: x and y must be plain numbers between 0 and 1000, not arrays or strings",
+            }, meta
         label = str(args.get("label", ""))
         meta["click_x"] = round(x, 1)
         meta["click_y"] = round(y, 1)
