@@ -87,26 +87,55 @@ def test_ruler_graders_all_5_tasks_good_and_bad() -> None:
     assert bad_fwe is False and cp == 3 and score_fwe < 0.5
 
 
-def test_ruler_profiles_and_context_window_auto_skip() -> None:
-    assert len(build_ruler_cases(profile="fast")) == 8
+def test_ruler_profiles_and_context_window_exceeded_fail() -> None:
+    assert len(build_ruler_cases(profile="fast")) == 12
     assert len(build_ruler_cases(profile="fast", include_long=True)) == 16
     assert len(build_ruler_cases(profile="full")) == 30
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "ctx-256k", "max_model_len": 262_144}]})
-        raise AssertionError("Should skip before invoking completions")
+        raise AssertionError("Should fail cleanly before invoking completions")
 
     client = OpenAICompatClient(
         base_url="http://localhost:8000/v1",
         model="ctx-256k",
         transport=httpx.MockTransport(_handler),
     )
-    case_900k = RulerCase(task="vt", target_tokens=900_000)
-    res = case_900k.run(client, RunContext(repeat=0, seed=None, temperature=None, profile="full"))
-    assert res.status == "skipped"
+    case_500k = RulerCase(task="vt", target_tokens=500_000)
+    res = case_500k.run(client, RunContext(repeat=0, seed=None, temperature=None, profile="fast"))
+    assert res.status == "fail"
+    assert res.passed is False
+    assert res.score == 0.0
+    assert res.checks_passed == 0 and res.checks_total == 5
+    assert res.stop_reason == "context_window_exceeded"
+    assert res.completed_cleanly is True
     assert res.error == "exceeds_context_window"
     assert res.details["context_window"] == 262_144
+
+    def _overflow_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "ctx-256k", "max_model_len": 262_144}]})
+        return httpx.Response(
+            400,
+            json={"error": {"message": "Prompt length 271000 exceeds maximum context length 262144"}},
+        )
+
+    overflow_client = OpenAICompatClient(
+        base_url="http://localhost:8000/v1",
+        model="ctx-256k",
+        transport=httpx.MockTransport(_overflow_handler),
+    )
+    case_small = RulerCase(task="niah_multivalue", target_tokens=2048)
+    res_ov = case_small.run(
+        overflow_client,
+        RunContext(repeat=0, seed=None, temperature=None, profile="fast", extra={"context_window": 262_144}),
+    )
+    assert res_ov.status == "fail"
+    assert res_ov.passed is False
+    assert res_ov.checks_passed == 0 and res_ov.checks_total == 4
+    assert res_ov.stop_reason == "context_window_exceeded"
+    assert res_ov.completed_cleanly is True
 
 
 def test_ruler_end_to_end_mock_completion() -> None:

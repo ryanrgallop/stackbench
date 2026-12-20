@@ -15,9 +15,28 @@ from stackbench.transcripts import resolve_transcript_path, write_chat_transcrip
 
 RULER_ATTRIBUTION = "NVIDIA RULER (Hsieh et al., COLM 2024, https://github.com/NVIDIA/RULER, Apache-2.0)"
 
-FAST_DEPTHS = [32_768, 131_072]
-FAST_LONG_DEPTHS = [32_768, 131_072, 262_144, 524_288]
-FULL_DEPTHS = [32_768, 65_536, 131_072, 262_144, 524_288, 900_000]
+FAST_DEPTHS = [65_536, 200_000, 500_000]
+FAST_LONG_DEPTHS = [65_536, 200_000, 500_000, 900_000]
+FULL_DEPTHS = [32_768, 65_536, 131_072, 200_000, 500_000, 900_000]
+
+_TASK_CHECKS: dict[str, int] = {
+    "niah_multikey_3": 1,
+    "niah_multivalue": 4,
+    "niah_multiquery": 4,
+    "vt": 5,
+    "fwe": 3,
+}
+
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"context[_ ]?(?:length|window)|maximum context|max_model_len|exceeds.*(?:context|limit|maximum)|prompt.*too long|input.*too long",
+    re.IGNORECASE,
+)
+
+
+def _is_context_overflow_error(error: str | None) -> bool:
+    if not error:
+        return False
+    return bool(_CONTEXT_OVERFLOW_RE.search(error))
 
 FAST_TASKS: tuple[str, ...] = (
     "niah_multikey_3",
@@ -214,16 +233,23 @@ class RulerCase:
                 case_id=self.case_id,
                 repeat=ctx.repeat,
                 seed=ctx.seed,
-                status="skipped",
+                status="fail",
                 passed=False,
                 score=0.0,
+                checks_passed=0,
+                checks_total=_TASK_CHECKS.get(self.task, 1),
                 steps=0,
+                stop_reason="context_window_exceeded",
+                completed_cleanly=True,
                 error="exceeds_context_window",
                 details={
                     "task": self.task,
                     "target_tokens": self.target_tokens,
                     "context_window": context_window,
                     "max_allowed_tokens": int(0.92 * context_window),
+                    "stop_reason": "context_window_exceeded",
+                    "completed_cleanly": True,
+                    "failure_reasons": ["context_window_exceeded"],
                     "attribution": RULER_ATTRIBUTION,
                 },
             )
@@ -236,7 +262,7 @@ class RulerCase:
         user_prompt = f"{sample.context}\n\n{sample.question}"
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         wall_timeout_s = float(
-            ctx.extra.get("wall_timeout_s") or (900.0 if self.target_tokens >= 200_000 else 300.0)
+            ctx.extra.get("wall_timeout_s") or (1800.0 if self.target_tokens >= 200_000 else 600.0)
         )
         transcript = run_chat_loop(
             client=client,
@@ -248,6 +274,56 @@ class RulerCase:
             extra_body=ctx.extra.get("extra_body"),
         )
         if transcript.stop_reason == "infra_error":
+            if _is_context_overflow_error(transcript.infra_error):
+                write_chat_transcript(
+                    t_abs,
+                    track=self.track,
+                    case_id=self.case_id,
+                    repeat=ctx.repeat,
+                    system_prompt=RULER_SYSTEM_PROMPT,
+                    user_turns=[f"[RULER {self.task} ~{sample.estimated_tokens} tok context omitted]\n\n{sample.question}"],
+                    transcript=transcript,
+                    passed=False,
+                    failure_reasons=["context_window_exceeded"],
+                    extra_meta={
+                        "task": self.task,
+                        "target_tokens": self.target_tokens,
+                        "sample_seed": sample_seed,
+                        "context_window": context_window,
+                        "attribution": RULER_ATTRIBUTION,
+                    },
+                )
+                return CaseResult(
+                    track=self.track,
+                    track_version=TRACK_VERSIONS["ruler"],
+                    case_id=self.case_id,
+                    repeat=ctx.repeat,
+                    seed=ctx.seed,
+                    status="fail",
+                    passed=False,
+                    score=0.0,
+                    checks_passed=0,
+                    checks_total=_TASK_CHECKS.get(self.task, 1),
+                    steps=transcript.steps,
+                    stop_reason="context_window_exceeded",
+                    completed_cleanly=True,
+                    transcript_path=t_rel,
+                    telemetry=transcript.telemetry,
+                    error="exceeds_context_window",
+                    details={
+                        "task": self.task,
+                        "target_tokens": self.target_tokens,
+                        "estimated_tokens": sample.estimated_tokens,
+                        "sample_seed": sample_seed,
+                        "context_window": context_window,
+                        "stop_reason": "context_window_exceeded",
+                        "completed_cleanly": True,
+                        "failure_reasons": ["context_window_exceeded"],
+                        "server_error": transcript.infra_error,
+                        "sample_metadata": sample.metadata,
+                        "attribution": RULER_ATTRIBUTION,
+                    },
+                )
             write_chat_transcript(
                 t_abs,
                 track=self.track,

@@ -6,7 +6,7 @@ TRACK_VERSIONS: dict[str, str] = {
     "git_workflow": "1.0.0",
     "agent": "3.1.0",
     "longctx": "3.0.0",
-    "ruler": "1.0.0",
+    "ruler": "2.0.0",
     "legal": "1.0.0",
     "structured": "2.0.0",
     "vision": "2.0.0",

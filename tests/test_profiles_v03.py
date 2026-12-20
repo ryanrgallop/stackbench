@@ -31,7 +31,7 @@ def test_v03_version_and_profile_composition(capsys) -> None:
     assert fast_by_track["git_workflow"] == ["fork_merge_conflict"]
     assert len(fast_by_track["agent"]) == 17
     assert "longctx" not in fast_by_track
-    assert len(fast_by_track["ruler"]) == 8
+    assert len(fast_by_track["ruler"]) == 12
     assert len(fast_by_track["legal"]) == 10
     assert len(fast_by_track["structured"]) == 3
     assert len(fast_by_track["vision"]) == 9
