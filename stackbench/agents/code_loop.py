@@ -539,6 +539,51 @@ def _classify_no_tool_stop(finish_reason: str | None, content: str) -> str:
     return "completed"
 
 
+def _format_system_prompt_with_budget(system_prompt: str, max_steps: int) -> str:
+    if max_steps <= 0:
+        return system_prompt
+    budget_note = (
+        f"Turn budget: You have a maximum of {max_steps} assistant turns "
+        "(including your final summary without tool calls) to complete this task. "
+        "Pace your edits and verification so the workspace is left in a clean, passing state, "
+        "and stop with a concise final summary once done."
+    )
+    if not system_prompt.strip():
+        return budget_note
+    return f"{system_prompt}\n\n{budget_note}"
+
+
+def _default_wrap_up_thresholds(max_steps: int) -> tuple[int, ...]:
+    thresholds: list[int] = []
+    if max_steps >= 30:
+        thresholds.append(15)
+    if max_steps >= 10:
+        thresholds.append(5)
+    if max_steps >= 2:
+        thresholds.append(1)
+    return tuple(thresholds)
+
+
+def _wrap_up_notice(steps: int, max_steps: int, remaining: int) -> str:
+    if remaining == 1:
+        return (
+            f"Final turn notice ({steps}/{max_steps} turns used, 1 turn remaining): "
+            "Do not call any more tools. Respond now with your concise final summary "
+            "so the run completes cleanly."
+        )
+    if remaining <= 5:
+        return (
+            f"Turn budget notice ({steps}/{max_steps} turns used, {remaining} turns remaining): "
+            "Finish any quick verification, leave the workspace passing, and prepare to stop "
+            "with your final summary."
+        )
+    return (
+        f"Turn budget notice ({steps}/{max_steps} turns used, {remaining} turns remaining): "
+        "Start wrapping up—avoid starting new refactors, finish your remaining fixes and checks, "
+        "and stop once tests pass."
+    )
+
+
 def run_code_loop(
     *,
     client: OpenAICompatClient,
@@ -548,14 +593,19 @@ def run_code_loop(
     max_steps: int = 120,
     wall_timeout_s: float = 0.0,
     loop_repeat_threshold: int = 4,
+    wrap_up_thresholds: tuple[int, ...] | None = None,
     temperature: float | None = None,
     seed: int | None = None,
     extra_body: dict[str, Any] | None = None,
     transcript_path: Path | None = None,
     transcript_context: dict[str, Any] | None = None,
 ) -> CodeLoopResult:
+    effective_system_prompt = _format_system_prompt_with_budget(system_prompt, max_steps)
+    active_thresholds = set(
+        _default_wrap_up_thresholds(max_steps) if wrap_up_thresholds is None else wrap_up_thresholds
+    )
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": effective_system_prompt},
         {"role": "user", "content": user_prompt},
     ]
 
@@ -582,7 +632,8 @@ def run_code_loop(
         {
             "event": "start",
             **ctx_fields,
-            "system_prompt": system_prompt,
+            "max_steps": max_steps,
+            "system_prompt": effective_system_prompt,
             "user_prompt": user_prompt,
         },
     )
@@ -757,28 +808,34 @@ def run_code_loop(
             if repeat_streak >= loop_repeat_threshold:
                 loop_tripped = True
 
+        remaining = max_steps - steps
+        wrap_up_notice: str | None = None
+        if not loop_tripped and remaining > 0 and remaining in active_thresholds:
+            wrap_up_notice = _wrap_up_notice(steps, max_steps, remaining)
+            messages.append({"role": "user", "content": wrap_up_notice})
+
         step_stop = "loop_detected" if loop_tripped else None
-        _append_transcript_step(
-            transcript_path,
-            {
-                **ctx_fields,
-                "step": steps,
-                "elapsed_s": round(time.perf_counter() - t0, 3),
-                "step_s": round(time.perf_counter() - step_t0, 3),
-                "ttft_s": tel.ttft_s,
-                "decode_tok_s": tel.decode_tok_s,
-                "prompt_tokens": tel.prompt_tokens,
-                "completion_tokens": tel.completion_tokens,
-                "reasoning_tokens": tel.reasoning_tokens,
-                "reasoning_chars": len(resp.reasoning),
-                "reasoning": resp.reasoning,
-                "visible_tokens": tel.visible_tokens,
-                "finish_reason": tel.finish_reason,
-                "assistant_text": resp.content,
-                "tool_calls": step_tool_records,
-                "stop_reason": step_stop,
-            },
-        )
+        step_record: dict[str, Any] = {
+            **ctx_fields,
+            "step": steps,
+            "elapsed_s": round(time.perf_counter() - t0, 3),
+            "step_s": round(time.perf_counter() - step_t0, 3),
+            "ttft_s": tel.ttft_s,
+            "decode_tok_s": tel.decode_tok_s,
+            "prompt_tokens": tel.prompt_tokens,
+            "completion_tokens": tel.completion_tokens,
+            "reasoning_tokens": tel.reasoning_tokens,
+            "reasoning_chars": len(resp.reasoning),
+            "reasoning": resp.reasoning,
+            "visible_tokens": tel.visible_tokens,
+            "finish_reason": tel.finish_reason,
+            "assistant_text": resp.content,
+            "tool_calls": step_tool_records,
+            "stop_reason": step_stop,
+        }
+        if wrap_up_notice is not None:
+            step_record["wrap_up_notice"] = wrap_up_notice
+        _append_transcript_step(transcript_path, step_record)
         if loop_tripped:
             stop_reason = "loop_detected"
             break

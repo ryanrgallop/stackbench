@@ -164,3 +164,86 @@ def test_code_loop_detects_four_identical_tool_calls(tmp_path: Path) -> None:
     assert res.steps == 4
     tx_rows = [json.loads(line) for line in tx_path.read_text(encoding="utf-8").splitlines()]
     assert tx_rows[-1]["stop_reason"] == "loop_detected"
+
+
+def test_code_loop_announces_budget_and_injects_wrap_up_notices(tmp_path: Path) -> None:
+    ws = tmp_path / "ws_budget"
+    ws.mkdir()
+    sb = CodingSandbox(ws)
+
+    seen_payloads: list[dict[str, Any]] = []
+    turn = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        if turn < 10:
+            chunks: list[dict[str, Any]] = [
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": f"call_{turn}",
+                                        "function": {
+                                            "name": "write_file",
+                                            "arguments": json.dumps(
+                                                {"path": f"f{turn}.txt", "content": f"{turn}\n"}
+                                            ),
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            ]
+        else:
+            chunks = [{"choices": [{"delta": {"content": "Wrapped up cleanly."}, "finish_reason": "stop"}]}]
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(
+            200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
+        )
+
+    client = OpenAICompatClient(
+        base_url="http://localhost:8000/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+    )
+    tx_path = tmp_path / "budget_tx.jsonl"
+    res = run_code_loop(
+        client=client,
+        sandbox=sb,
+        system_prompt="base sys",
+        user_prompt="do work",
+        max_steps=10,
+        transcript_path=tx_path,
+    )
+    assert res.stop_reason == "completed"
+    assert res.steps == 10
+
+    first_sys = seen_payloads[0]["messages"][0]["content"]
+    assert "base sys" in first_sys
+    assert "maximum of 10 assistant turns" in first_sys
+
+    # After step 5 (5 remaining) and step 9 (1 remaining), wrap-up user notices are appended.
+    step6_last = seen_payloads[5]["messages"][-1]
+    assert step6_last["role"] == "user"
+    assert "5 turns remaining" in step6_last["content"]
+
+    step10_last = seen_payloads[9]["messages"][-1]
+    assert step10_last["role"] == "user"
+    assert "1 turn remaining" in step10_last["content"]
+    assert "Do not call any more tools" in step10_last["content"]
+
+    tx_rows = [json.loads(line) for line in tx_path.read_text(encoding="utf-8").splitlines()]
+    assert tx_rows[0]["max_steps"] == 10
+    assert "maximum of 10 assistant turns" in tx_rows[0]["system_prompt"]
+    notices = [r["wrap_up_notice"] for r in tx_rows if "wrap_up_notice" in r]
+    assert len(notices) == 2
+    assert "5 turns remaining" in notices[0]
+    assert "1 turn remaining" in notices[1]
