@@ -603,7 +603,7 @@ def run_polyglot_exercise(
             if tel.decode_tok_s is not None:
                 decode_rates.append(tel.decode_tok_s)
 
-            messages.append({"role": "assistant", "content": resp.content})
+            messages.append({"role": "assistant", "content": resp.content or "(no output)"})
             blocks = parse_search_replace_blocks(resp.content)
             att, errs, err_msgs = apply_search_replace_blocks(ws, blocks)
             edit_attempts += att
