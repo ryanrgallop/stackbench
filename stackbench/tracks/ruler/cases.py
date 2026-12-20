@@ -15,9 +15,10 @@ from stackbench.transcripts import resolve_transcript_path, write_chat_transcrip
 
 RULER_ATTRIBUTION = "NVIDIA RULER (Hsieh et al., COLM 2024, https://github.com/NVIDIA/RULER, Apache-2.0)"
 
-FAST_DEPTHS = [65_536, 200_000, 500_000]
-FAST_LONG_DEPTHS = [65_536, 200_000, 500_000, 900_000]
+FAST_DEPTHS = [131_072, 200_000]
+FAST_LONG_DEPTHS = [131_072, 200_000, 500_000, 900_000]
 FULL_DEPTHS = [32_768, 65_536, 131_072, 200_000, 500_000, 900_000]
+DEFAULT_RULER_MAX_TOKENS = 16_384
 
 _TASK_CHECKS: dict[str, int] = {
     "niah_multikey_3": 1,
@@ -264,12 +265,14 @@ class RulerCase:
         wall_timeout_s = float(
             ctx.extra.get("wall_timeout_s") or (1800.0 if self.target_tokens >= 200_000 else 600.0)
         )
+        max_tokens = int(ctx.extra.get("ruler_max_tokens") or DEFAULT_RULER_MAX_TOKENS)
         transcript = run_chat_loop(
             client=client,
             system_prompt=RULER_SYSTEM_PROMPT,
             user_turns=[user_prompt],
             wall_timeout_s=wall_timeout_s,
             temperature=ctx.temperature,
+            max_tokens=max_tokens,
             seed=ctx.seed,
             extra_body=ctx.extra.get("extra_body"),
         )

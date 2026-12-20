@@ -68,6 +68,7 @@ def run_chat_loop(
     max_steps_per_turn: int = 12,
     wall_timeout_s: float = 0.0,
     temperature: float | None = None,
+    max_tokens: int | None = None,
     seed: int | None = None,
     extra_body: dict[str, Any] | None = None,
 ) -> ChatTranscript:
@@ -107,6 +108,7 @@ def run_chat_loop(
                     messages,
                     tools=tools,
                     temperature=temperature,
+                    max_tokens=max_tokens,
                     seed=seed,
                     extra_body=extra_body,
                 )

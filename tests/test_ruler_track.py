@@ -88,7 +88,7 @@ def test_ruler_graders_all_5_tasks_good_and_bad() -> None:
 
 
 def test_ruler_profiles_and_context_window_exceeded_fail() -> None:
-    assert len(build_ruler_cases(profile="fast")) == 12
+    assert len(build_ruler_cases(profile="fast")) == 8
     assert len(build_ruler_cases(profile="fast", include_long=True)) == 16
     assert len(build_ruler_cases(profile="full")) == 30
 
