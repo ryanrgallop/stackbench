@@ -27,8 +27,8 @@ WEBARENA_ATTRIBUTION = (
 
 VIEWPORT_W = 1440
 VIEWPORT_H = 900
-DEFAULT_MAX_STEPS = 30
-DEFAULT_WALL_TIMEOUT_S = 420.0
+DEFAULT_MAX_STEPS = 50
+DEFAULT_WALL_TIMEOUT_S = 0.0
 
 # Pinned 20-task v0.4 slice from WebArena-Verified Hard:
 # 10 shopping (4 RETRIEVE, 4 NAVIGATE, 2 MUTATE) + 10 shopping_admin (4 RETRIEVE, 2 NAVIGATE, 4 MUTATE).
@@ -224,7 +224,6 @@ _DOM_SUMMARY_JS = """() => {
     const label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 50);
     if (!label && el.tagName.toLowerCase() === 'a') continue;
     visible.push(`${el.tagName.toLowerCase()}[${cx},${cy}] ${label}`);
-    if (visible.length >= 45) break;
   }
   return {
     title: document.title || '',
@@ -443,7 +442,7 @@ class WebArenaVerifiedCase:
         hint_task_type = str(getattr(getattr(expected_eval, "expected", None), "task_type", "RETRIEVE"))
 
         max_steps = int(ctx.extra.get("max_steps") or DEFAULT_MAX_STEPS)
-        wall_budget = float(ctx.extra.get("wall_timeout_s") or DEFAULT_WALL_TIMEOUT_S)
+        wall_budget = float(ctx.extra.get("wall_timeout_s") if ctx.extra.get("wall_timeout_s") is not None else DEFAULT_WALL_TIMEOUT_S)
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         append_transcript_record(

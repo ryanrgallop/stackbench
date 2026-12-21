@@ -295,7 +295,7 @@ class BFCLMultiTurnCase:
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": BFCL_SYSTEM_PROMPT}]
         decoded_turns: list[list[list[str]]] = []
-        max_steps_per_turn = int(ctx.extra.get("max_steps") or 12)
+        max_steps_per_turn = int(ctx.extra.get("max_steps") or 30)
 
         ttfts: list[float] = []
         decode_rates: list[float] = []

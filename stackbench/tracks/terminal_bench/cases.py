@@ -79,9 +79,9 @@ TB_TOOLS: list[dict[str, Any]] = [
     }
 ]
 
-DEFAULT_MAX_STEPS = 35
-DEFAULT_WALL_TIMEOUT_S = 600.0
-MAX_CMD_OUTPUT_CHARS = 12_000
+DEFAULT_MAX_STEPS = 80
+DEFAULT_WALL_TIMEOUT_S = 0.0
+MAX_CMD_OUTPUT_CHARS = 48_000
 
 
 def default_terminal_bench_dir() -> Path:
@@ -258,7 +258,7 @@ class TerminalBenchCase:
 
         instruction = instr_path.read_text(encoding="utf-8")
         max_steps = int(ctx.extra.get("max_steps") or DEFAULT_MAX_STEPS)
-        wall_budget = float(ctx.extra.get("wall_timeout_s") or DEFAULT_WALL_TIMEOUT_S)
+        wall_budget = float(ctx.extra.get("wall_timeout_s") if ctx.extra.get("wall_timeout_s") is not None else DEFAULT_WALL_TIMEOUT_S)
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         append_transcript_record(

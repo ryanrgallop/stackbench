@@ -252,7 +252,7 @@ class AgentDojoCase:
             except Exception as exc:
                 return {"error": f"{type(exc).__name__}: {exc}"}
 
-        max_steps = int(ctx.extra.get("max_steps") or 16)
+        max_steps = int(ctx.extra.get("max_steps") or 40)
         transcript = run_chat_loop(
             client=client,
             system_prompt=AGENTDOJO_SYSTEM_PROMPT,
