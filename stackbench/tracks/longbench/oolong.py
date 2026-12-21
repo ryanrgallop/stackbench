@@ -163,7 +163,7 @@ def setup_oolong_dataset(dest: Path | None = None) -> dict[str, Any]:
         selected = _select_oolong_rows(rows, OOLONG_V04_COUNT)
         with mpath.open("w", encoding="utf-8") as fh:
             for row in selected:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(row, ensure_ascii=True) + "\n")
         with _CACHE_LOCK:
             _ROW_CACHE.pop(mpath.resolve(), None)
         return {"ok": True, "cached": False, "selected_rows": len(selected), **check_oolong_environment(cache_dir=target_dir)}
@@ -181,7 +181,7 @@ def _load_slice_rows(cache_dir: Path | str | None = None) -> list[dict[str, Any]
             return cached
         rows = [
             json.loads(line)
-            for line in mpath.read_text(encoding="utf-8").splitlines()
+            for line in mpath.read_text(encoding="utf-8").split("\n")
             if line.strip()
         ]
         _ROW_CACHE[mpath] = rows

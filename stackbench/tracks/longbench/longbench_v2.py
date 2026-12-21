@@ -169,7 +169,7 @@ def setup_longbench_v2_dataset(dest: Path | None = None) -> dict[str, Any]:
         selected = _select_stratified_rows(raw_rows, DOMAIN_QUOTAS_V04)
         with mpath.open("w", encoding="utf-8") as fh:
             for row in selected:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(row, ensure_ascii=True) + "\n")
         with _CACHE_LOCK:
             _ROW_CACHE.pop(mpath.resolve(), None)
         return {"ok": True, "cached": False, "selected_rows": len(selected), **check_longbench_v2_environment(cache_dir=target_dir)}
@@ -187,7 +187,7 @@ def _load_slice_rows(cache_dir: Path | str | None = None) -> list[dict[str, Any]
             mpath.parent.mkdir(parents=True, exist_ok=True)
             with mpath.open("w", encoding="utf-8") as fh:
                 for row in selected:
-                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(row, ensure_ascii=True) + "\n")
         else:
             return []
     with _CACHE_LOCK:
@@ -196,7 +196,7 @@ def _load_slice_rows(cache_dir: Path | str | None = None) -> list[dict[str, Any]
             return cached
         rows = [
             json.loads(line)
-            for line in mpath.read_text(encoding="utf-8").splitlines()
+            for line in mpath.read_text(encoding="utf-8").split("\n")
             if line.strip()
         ]
         _ROW_CACHE[mpath] = rows

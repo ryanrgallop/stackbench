@@ -120,7 +120,7 @@ def setup_image_reading_dataset(dest: Path | None = None) -> dict[str, Any]:
 
         with mpath.open("w", encoding="utf-8") as fh:
             for rec in picked:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(rec, ensure_ascii=True) + "\n")
         with _CACHE_LOCK:
             _MANIFEST_CACHE.pop(mpath.resolve(), None)
 
@@ -144,7 +144,7 @@ def _load_manifest(cache_dir: Path | str | None = None) -> list[dict[str, Any]]:
             return cached
         rows = [
             json.loads(line)
-            for line in mpath.read_text(encoding="utf-8").splitlines()
+            for line in mpath.read_text(encoding="utf-8").split("\n")
             if line.strip()
         ]
         _MANIFEST_CACHE[mpath] = rows
