@@ -31,22 +31,30 @@ LONGBENCH_V2_SYSTEM_PROMPT = (
     '{"answer": "A"} (one of "A", "B", "C", or "D").'
 )
 
-# Priority domains matching real-world long-document, legal/commercial, multi-doc, structured, and code work.
-DOMAIN_QUOTAS_V04: dict[str, int] = {
-    "Single-Document QA": 16,
-    "Multi-Document QA": 14,
-    "Long Structured Data Understanding": 12,
-    "Code Repository Understanding": 10,
-    "Long Dialogue History Understanding": 8,
-}
+# Curated real-work (domain, sub_domain) quotas: strictly excludes literary novels,
+# detective fiction, memoir ordering, and synthetic many-shot tasks.
+SUBDOMAIN_QUOTAS_V04: tuple[tuple[str, str, int], ...] = (
+    ("Single-Document QA", "Legal", 12),
+    ("Multi-Document QA", "Legal", 10),
+    ("Single-Document QA", "Financial", 10),
+    ("Multi-Document QA", "Financial", 6),
+    ("Single-Document QA", "Governmental", 6),
+    ("Multi-Document QA", "Governmental", 6),
+    ("Long In-context Learning", "User guide QA", 8),
+    ("Code Repository Understanding", "Code repo QA", 8),
+    ("Long Structured Data Understanding", "Table QA", 6),
+    ("Long-dialogue History Understanding", "Dialogue history QA", 8),
+)
 
-DOMAIN_QUOTAS_SMOKE: dict[str, int] = {
-    "Single-Document QA": 3,
-    "Multi-Document QA": 3,
-    "Long Structured Data Understanding": 2,
-    "Code Repository Understanding": 2,
-    "Long Dialogue History Understanding": 2,
-}
+SUBDOMAIN_QUOTAS_SMOKE: tuple[tuple[str, str, int], ...] = (
+    ("Single-Document QA", "Legal", 2),
+    ("Multi-Document QA", "Legal", 2),
+    ("Single-Document QA", "Financial", 2),
+    ("Long In-context Learning", "User guide QA", 2),
+    ("Code Repository Understanding", "Code repo QA", 2),
+    ("Long Structured Data Understanding", "Table QA", 1),
+    ("Long-dialogue History Understanding", "Dialogue history QA", 1),
+)
 
 _CONTEXT_OVERFLOW_RE = re.compile(
     r"context[_ ]?(?:length|window)|maximum context|max_model_len|exceeds.*(?:context|limit|maximum)|prompt.*too long|input.*too long",
@@ -76,63 +84,40 @@ def _raw_data_path(cache_dir: Path | str | None = None) -> Path:
 
 def _select_stratified_rows(
     rows: list[dict[str, Any]],
-    quotas: dict[str, int],
+    quotas: tuple[tuple[str, str, int], ...],
     *,
     max_tokens: int = MAX_ESTIMATED_TOKENS,
 ) -> list[dict[str, Any]]:
-    by_domain: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
+    allowed_pairs = {(dom, sub) for dom, sub, _ in quotas}
+    by_pair: dict[tuple[str, str], list[tuple[int, str, dict[str, Any]]]] = {}
     for row in rows:
-        domain = str(row.get("domain") or "")
-        if domain not in quotas:
+        pair = (str(row.get("domain") or ""), str(row.get("sub_domain") or ""))
+        if pair not in allowed_pairs:
             continue
         ctx_text = str(row.get("context") or "")
         est_tok = estimate_bpe_tokens(ctx_text)
         if est_tok > max_tokens or est_tok < 4_000:
             continue
-        # Prefer medium/long hard rows first while keeping deterministic ordering by _id.
         diff_rank = 0 if str(row.get("difficulty") or "").lower() == "hard" else 1
-        by_domain.setdefault(domain, []).append((diff_rank, str(row.get("_id") or ""), row))
+        by_pair.setdefault(pair, []).append((diff_rank, str(row.get("_id") or ""), row))
 
     selected: list[dict[str, Any]] = []
-    for domain, quota in quotas.items():
-        pool = sorted(by_domain.get(domain, []), key=lambda t: (t[0], t[1]))
-        # Interleave across sub_domains for broad coverage (e.g., Legal, Financial, Academic, Technical).
-        sub_buckets: dict[str, list[dict[str, Any]]] = {}
-        for _, _, r in pool:
-            sd = str(r.get("sub_domain") or "other")
-            sub_buckets.setdefault(sd, []).append(r)
-        picked: list[dict[str, Any]] = []
-        sub_keys = sorted(sub_buckets.keys())
-        idx = 0
-        while len(picked) < quota and sub_keys:
-            added = False
-            for sk in sub_keys:
-                b = sub_buckets[sk]
-                if idx < len(b) and len(picked) < quota:
-                    picked.append(b[idx])
-                    added = True
-            if not added:
-                break
-            idx += 1
-        for r in picked:
+    for dom, sub, quota in quotas:
+        pool = sorted(by_pair.get((dom, sub), []), key=lambda t: (t[0], t[1]))
+        for _, _, r in pool[:quota]:
             rec = dict(r)
             rec["estimated_tokens"] = estimate_bpe_tokens(str(r.get("context") or ""))
             selected.append(rec)
 
-    # Backfill if any domain had fewer rows within [4k, max_tokens] so the slice always meets target total.
-    target_total = sum(quotas.values())
+    # Backfill strictly from remaining allowed real-work sub-domains if any bucket was short.
+    target_total = sum(q for _, _, q in quotas)
     if len(selected) < target_total:
         seen_ids = {str(r.get("_id") or "") for r in selected}
         leftovers: list[tuple[int, str, dict[str, Any]]] = []
-        for row in rows:
-            rid = str(row.get("_id") or "")
-            if rid in seen_ids:
-                continue
-            est_tok = estimate_bpe_tokens(str(row.get("context") or ""))
-            if est_tok > max_tokens or est_tok < 4_000:
-                continue
-            diff_rank = 0 if str(row.get("difficulty") or "").lower() == "hard" else 1
-            leftovers.append((diff_rank, rid, row))
+        for pair in sorted(allowed_pairs):
+            for diff_rank, rid, r in by_pair.get(pair, []):
+                if rid not in seen_ids:
+                    leftovers.append((diff_rank, rid, r))
         for _, _, r in sorted(leftovers, key=lambda t: (t[0], t[1])):
             if len(selected) >= target_total:
                 break
@@ -166,7 +151,7 @@ def setup_longbench_v2_dataset(dest: Path | None = None) -> dict[str, Any]:
             local_dir=str(target_dir),
         )
         raw_rows = json.loads(Path(dl_path).read_text(encoding="utf-8"))
-        selected = _select_stratified_rows(raw_rows, DOMAIN_QUOTAS_V04)
+        selected = _select_stratified_rows(raw_rows, SUBDOMAIN_QUOTAS_V04)
         with mpath.open("w", encoding="utf-8") as fh:
             for row in selected:
                 fh.write(json.dumps(row, ensure_ascii=True) + "\n")
@@ -183,7 +168,7 @@ def _load_slice_rows(cache_dir: Path | str | None = None) -> list[dict[str, Any]
         raw_p = _raw_data_path(cache_dir)
         if raw_p.is_file():
             raw_rows = json.loads(raw_p.read_text(encoding="utf-8"))
-            selected = _select_stratified_rows(raw_rows, DOMAIN_QUOTAS_V04)
+            selected = _select_stratified_rows(raw_rows, SUBDOMAIN_QUOTAS_V04)
             mpath.parent.mkdir(parents=True, exist_ok=True)
             with mpath.open("w", encoding="utf-8") as fh:
                 for row in selected:
@@ -256,7 +241,7 @@ class LongBenchV2Case:
         if not rows:
             return None
         if self.profile_mode == "v04-smoke":
-            smoke_rows = _select_stratified_rows(rows, DOMAIN_QUOTAS_SMOKE)
+            smoke_rows = _select_stratified_rows(rows, SUBDOMAIN_QUOTAS_SMOKE)
             return smoke_rows[self.index] if self.index < len(smoke_rows) else None
         return rows[self.index] if self.index < len(rows) else None
 
@@ -440,5 +425,6 @@ class LongBenchV2Case:
 
 
 def build_longbench_v2_cases(*, profile: str = "v04") -> list[LongBenchV2Case]:
-    n = sum(DOMAIN_QUOTAS_SMOKE.values()) if profile == "v04-smoke" else sum(DOMAIN_QUOTAS_V04.values())
+    quotas = SUBDOMAIN_QUOTAS_SMOKE if profile == "v04-smoke" else SUBDOMAIN_QUOTAS_V04
+    n = sum(q for _, _, q in quotas)
     return [LongBenchV2Case(index=i, profile_mode=profile) for i in range(n)]

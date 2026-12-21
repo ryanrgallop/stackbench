@@ -13,9 +13,7 @@ from stackbench.tracks.gui_vision import (
 )
 from stackbench.tracks.longbench import (
     check_longbench_v2_environment,
-    check_oolong_environment,
     setup_longbench_v2_dataset,
-    setup_oolong_dataset,
 )
 from stackbench.tracks.terminal_bench import (
     check_terminal_bench_environment,
@@ -31,7 +29,6 @@ def check_v04_environment() -> dict[str, Any]:
         "agentdojo": check_agentdojo_environment(),
         "bfcl": check_bfcl_environment(),
         "longbench_v2": check_longbench_v2_environment(),
-        "oolong": check_oolong_environment(),
         "gui_grounding": check_gui_grounding_environment(),
         "image_reading": check_image_reading_environment(),
         "webarena": check_webarena_environment(),
@@ -50,7 +47,6 @@ def setup_v04_benchmarks(*, include_polyglot: bool = True, include_terminal_benc
     if include_terminal_bench:
         results["terminal_bench"] = setup_terminal_bench_repo()
     results["longbench_v2"] = setup_longbench_v2_dataset()
-    results["oolong"] = setup_oolong_dataset()
     results["gui_grounding"] = setup_gui_grounding_dataset()
     results["image_reading"] = setup_image_reading_dataset()
     results["agentdojo"] = check_agentdojo_environment()

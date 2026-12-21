@@ -78,7 +78,6 @@ def test_v04_and_v04_smoke_registry_composition() -> None:
         "agentdojo",
         "bfcl",
         "longbench_v2",
-        "oolong",
         "gui_grounding",
         "image_reading",
         "webarena",
@@ -89,8 +88,7 @@ def test_v04_and_v04_smoke_registry_composition() -> None:
     assert by_t["terminal_bench"] == len(TERMINAL_BENCH_V04_SLICE) == 16
     assert by_t["agentdojo"] == 40
     assert by_t["bfcl"] == 60
-    assert by_t["longbench_v2"] == 60
-    assert by_t["oolong"] == 40
+    assert by_t["longbench_v2"] == 80
     assert by_t["gui_grounding"] == 60
     assert by_t["image_reading"] == 30
     assert by_t["webarena"] == len(WEBARENA_V04_SLICE) == 20
@@ -104,7 +102,6 @@ def test_v04_and_v04_smoke_registry_composition() -> None:
         "agentdojo",
         "bfcl",
         "longbench_v2",
-        "oolong",
         "gui_grounding",
         "image_reading",
         "webarena",

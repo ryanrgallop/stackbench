@@ -108,7 +108,8 @@ def build_registry(
         reg.cases.extend(build_agentdojo_cases(profile=profile))
         reg.cases.extend(build_bfcl_cases(profile=profile))
         reg.cases.extend(build_longbench_v2_cases(profile=profile))
-        reg.cases.extend(build_oolong_cases(profile=profile))
+        if "oolong" in req_tracks:
+            reg.cases.extend(build_oolong_cases(profile=profile))
         if include_vision:
             reg.cases.extend(build_gui_grounding_cases(profile=profile))
             reg.cases.extend(build_image_reading_cases(profile=profile))
