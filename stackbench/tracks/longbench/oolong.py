@@ -31,7 +31,7 @@ OOLONG_SHARD_CANDIDATES: tuple[str, ...] = (
 
 OOLONG_V04_COUNT = 40
 OOLONG_SMOKE_COUNT = 8
-DEFAULT_MAX_TOKENS = 8_192
+DEFAULT_MAX_TOKENS: int | None = None
 
 OOLONG_SYSTEM_PROMPT = (
     "You are a precise data-aggregation analyst. Carefully inspect every entry in the provided "

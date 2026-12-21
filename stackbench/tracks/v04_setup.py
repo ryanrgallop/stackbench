@@ -37,7 +37,7 @@ def check_v04_environment() -> dict[str, Any]:
         "webarena": check_webarena_environment(),
     }
     all_ready = all(
-        bool(v.get("ready") or v.get("polyglot_dir_exists"))
+        bool(v.get("ready") or v.get("polyglot_ready") or v.get("polyglot_partial_ready"))
         for v in components.values()
     )
     return {"all_ready": all_ready, "components": components}

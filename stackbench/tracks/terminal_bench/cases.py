@@ -24,7 +24,6 @@ TERMINAL_BENCH_ATTRIBUTION = (
 
 # Pinned 16-task v0.4 slice spanning git/repo ops, bug fixes, SQL/DB recovery, ETL, logs, security, and systems.
 TERMINAL_BENCH_V04_SLICE: tuple[str, ...] = (
-    "fix-git",
     "git-leak-recovery",
     "git-multibranch",
     "sanitize-git-repo",
@@ -40,10 +39,11 @@ TERMINAL_BENCH_V04_SLICE: tuple[str, ...] = (
     "nginx-request-logging",
     "kv-store-grpc",
     "large-scale-text-editing",
+    "write-compressor",
 )
 
 TERMINAL_BENCH_SMOKE_SLICE: tuple[str, ...] = (
-    "fix-git",
+    "git-multibranch",
     "cancel-async-tasks",
     "log-summary-date-ranges",
     "multi-source-data-merger",

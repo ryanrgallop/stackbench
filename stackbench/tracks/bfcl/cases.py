@@ -428,15 +428,22 @@ class BFCLMultiTurnCase:
                 if not completed_cleanly:
                     break
 
-            check_res = mtc.multi_turn_checker(
-                decoded_turns,
-                ground_truth,
-                entry,
-                self.category,
-                eval_tag,
-            )
-            valid = bool(check_res.get("valid", False))
-            error_msg = check_res.get("error_message") or check_res.get("error_type")
+            while len(decoded_turns) < len(ground_truth):
+                decoded_turns.append([])
+            try:
+                check_res = mtc.multi_turn_checker(
+                    decoded_turns,
+                    ground_truth,
+                    entry,
+                    self.category,
+                    eval_tag,
+                )
+                valid = bool(check_res.get("valid", False))
+                error_msg = check_res.get("error_message") or check_res.get("error_type")
+            except Exception as exc:
+                check_res = {"valid": False, "error_type": type(exc).__name__, "error_message": str(exc)}
+                valid = False
+                error_msg = f"checker_exception:{type(exc).__name__}: {exc}"
         finally:
             _cleanup_bfcl_globals(mtc.__dict__, run_tag)
             _cleanup_bfcl_globals(mtc.__dict__, eval_tag)

@@ -27,8 +27,8 @@ WEBARENA_ATTRIBUTION = (
 
 VIEWPORT_W = 1440
 VIEWPORT_H = 900
-DEFAULT_MAX_STEPS = 25
-DEFAULT_WALL_TIMEOUT_S = 360.0
+DEFAULT_MAX_STEPS = 30
+DEFAULT_WALL_TIMEOUT_S = 420.0
 
 # Pinned 20-task v0.4 slice from WebArena-Verified Hard:
 # 10 shopping (4 RETRIEVE, 4 NAVIGATE, 2 MUTATE) + 10 shopping_admin (4 RETRIEVE, 2 NAVIGATE, 4 MUTATE).
@@ -323,6 +323,25 @@ def check_webarena_environment() -> dict[str, Any]:
     }
 
 
+def _safe_screenshot(page: Any) -> bytes:
+    """Capture viewport PNG with load-state wait and retry to survive mid-navigation CDP hiccups."""
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        try:
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=5_000)
+            except Exception:
+                pass
+            return bytes(page.screenshot(type="png", animations="disabled", timeout=15_000))
+        except Exception as exc:
+            last_exc = exc
+            try:
+                page.wait_for_timeout(450 * (attempt + 1))
+            except Exception:
+                time.sleep(0.5)
+    raise RuntimeError(f"screenshot_failed_after_retries: {last_exc}")
+
+
 def _to_px(norm_val: float, dim: int) -> float:
     return max(0.0, min(float(dim - 1), float(norm_val) * float(dim) / 1000.0))
 
@@ -492,7 +511,7 @@ class WebArenaVerifiedCase:
                             completed_cleanly = False
                             break
 
-                        png_bytes = page.screenshot(type="png")
+                        png_bytes = _safe_screenshot(page)
                         b64_png = base64.b64encode(png_bytes).decode("ascii")
                         try:
                             dom_state = page.evaluate(_DOM_SUMMARY_JS)
@@ -506,10 +525,16 @@ class WebArenaVerifiedCase:
                                     part for part in prev["content"] if part.get("type") != "image_url"
                                 ]
 
+                        rem_steps = max_steps - steps
+                        budget_note = (
+                            f"\nURGENT: Only {rem_steps} step(s) left. Call `done` immediately with your best verified answer."
+                            if rem_steps <= 3
+                            else ""
+                        )
                         step_text = (
                             f"Objective: {task.intent}\n"
                             f"Expected task_type: {hint_task_type}\n"
-                            f"Step {steps}/{max_steps} | URL: {dom_state.get('url')} | Title: {dom_state.get('title')} | ScrollY: {dom_state.get('scroll_y')}\n"
+                            f"Step {steps}/{max_steps} | URL: {dom_state.get('url')} | Title: {dom_state.get('title')} | ScrollY: {dom_state.get('scroll_y')}{budget_note}\n"
                             f"Last action result: {last_action_feedback}\n"
                             f"Visible interactive elements ([x,y] in 0..1000):\n"
                             + "\n".join(dom_state.get("elements") or [])

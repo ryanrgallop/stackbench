@@ -23,7 +23,7 @@ LONGBENCH_V2_ATTRIBUTION = (
 )
 
 MAX_ESTIMATED_TOKENS = 180_000
-DEFAULT_MAX_TOKENS = 8_192
+DEFAULT_MAX_TOKENS: int | None = None
 
 LONGBENCH_V2_SYSTEM_PROMPT = (
     "You are an expert document and code analyst. Read the provided context carefully and "
