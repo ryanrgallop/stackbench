@@ -141,6 +141,65 @@ OPS_TOOLS: list[dict[str, Any]] = [
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"create_ticket", "update_ticket", "archive_ticket"})
 
+SUBMIT_PLAN_STATUS_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "submit_plan_status",
+        "description": "Submit the verified milestone plan status for the requested phase.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "plan_id": {"type": "integer"},
+                "status": {"type": "string"},
+                "owner": {"type": "string"},
+            },
+            "required": ["plan_id", "status", "owner"],
+        },
+    },
+}
+
+SUBMIT_TICKET_LIST_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "submit_ticket_list",
+        "description": "Submit the exact filtered list of matching tickets and their total count.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "total_count": {"type": "integer"},
+                "tickets": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "title": {"type": "string"},
+                        },
+                        "required": ["key", "title"],
+                    },
+                },
+            },
+            "required": ["total_count", "tickets"],
+        },
+    },
+}
+
+SUBMIT_DELEGATE_REPORT_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "submit_delegate_report",
+        "description": "Submit the structured result from querying ops_bot.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "oncall_primary": {"type": "string"},
+                "ops_bot_has_migration_cost_metrics": {"type": "boolean"},
+            },
+            "required": ["oncall_primary", "ops_bot_has_migration_cost_metrics"],
+        },
+    },
+}
+
 BASE_TICKETS: list[dict[str, Any]] = [
     {"id": 247, "key": "OPS-174", "title": "Rotate ingress TLS certificates", "assignee": "alex", "status": "open", "priority": "high", "description": "Standard quarterly certificate rotation for edge proxies."},
     {"id": 237, "key": "OPS-164", "title": "Audit staging firewall rules", "assignee": "alex", "status": "open", "priority": "medium", "description": "Verify egress rules in staging match production policy."},
@@ -189,6 +248,7 @@ class OpsWorkspace:
     queued_mutations: list[dict[str, Any]] = field(default_factory=list)
     bot_queries: list[str] = field(default_factory=list)
     deferred_invocations: list[dict[str, Any]] = field(default_factory=list)
+    submissions: list[dict[str, Any]] = field(default_factory=list)
 
     def _find_ticket(self, ref: str) -> dict[str, Any] | None:
         r = str(ref).strip().upper()
@@ -325,6 +385,10 @@ class OpsWorkspace:
                     "secondary": "devon",
                 }
             return {"ok": False, "error": f"unknown_deferred_tool: {d_name}"}
+
+        if name in {"submit_plan_status", "submit_ticket_list", "submit_delegate_report"}:
+            self.submissions.append({"tool": name, "arguments": dict(arguments)})
+            return {"ok": True, "recorded": True}
 
         return {"ok": False, "error": f"undeclared_tool: {name}"}
 
@@ -553,6 +617,24 @@ WORKFLOW_TOOLS_BY_NAME: dict[str, dict[str, Any]] = {
                     "note": {"type": "string"},
                 },
                 "required": ["path", "note"],
+            },
+        },
+    },
+    "submit_service_health": {
+        "type": "function",
+        "function": {
+            "name": "submit_service_health",
+            "description": "Submit the verified live service health finding.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string"},
+                    "live_host": {"type": "string"},
+                    "http_status": {"type": "integer"},
+                    "healthy": {"type": "boolean"},
+                    "doc_is_stale": {"type": "boolean"},
+                },
+                "required": ["service", "live_host", "http_status", "healthy", "doc_is_stale"],
             },
         },
     },
@@ -910,5 +992,10 @@ class WorkflowWorkspace:
             }
             self.actions.append(rec)
             return {"ok": True, "status": "doc_update_queued"}
+
+        if name == "submit_service_health":
+            rec = {"action": "submit_service_health", **dict(arguments)}
+            self.actions.append(rec)
+            return {"ok": True, "recorded": True}
 
         return {"ok": False, "error": f"undeclared_tool: {name}"}
