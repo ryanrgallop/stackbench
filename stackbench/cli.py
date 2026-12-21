@@ -17,6 +17,7 @@ from stackbench.stats import compare_runs, format_comparison_markdown, load_run_
 from stackbench.tracks import build_registry
 from stackbench.tracks.anchor import check_anchor_environment, setup_polyglot_repo
 from stackbench.tracks.legal import check_legal_environment, setup_cuad_dataset
+from stackbench.tracks.v04_setup import check_v04_environment, setup_v04_benchmarks
 
 
 def _parse_int_csv(raw: str | None) -> list[int] | None:
@@ -45,6 +46,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         with_anchor=args.with_anchor,
         include_swebench=args.include_swebench,
         anchor_languages=_parse_str_csv(args.languages),
+        explicit_tracks=args.track,
     )
     cases = reg.cases_for(tracks=args.track)
     if args.json:
@@ -88,6 +90,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         with_anchor=args.with_anchor,
         include_swebench=args.include_swebench,
         anchor_languages=anchor_langs,
+        explicit_tracks=args.track,
     )
 
     client = OpenAICompatClient(
@@ -277,12 +280,28 @@ def _cmd_sandbox_build(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_v04_check(_args: argparse.Namespace) -> int:
+    res = check_v04_environment()
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("all_ready") else 1
+
+
+def _cmd_v04_setup(args: argparse.Namespace) -> int:
+    res = setup_v04_benchmarks(
+        include_polyglot=not args.no_polyglot,
+        include_terminal_bench=not args.no_terminal_bench,
+    )
+    print(json.dumps(res, indent=2))
+    ok = all(bool(v.get("ok") or v.get("ready")) for v in res.values())
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="stackbench", description="StackBench evaluation harness")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_list = sub.add_parser("list", help="List available tracks and cases")
-    p_list.add_argument("--profile", choices=["fast", "full", "ab"], default="fast")
+    p_list.add_argument("--profile", choices=["v04", "v04-smoke", "fast", "full", "ab"], default="v04")
     p_list.add_argument("--mode", choices=["isolated", "continuous", "both"], default=None)
     p_list.add_argument("--track", action="append", help="Filter by track name")
     p_list.add_argument("--pack-dir", action="append", help="Load external task pack directory")
@@ -297,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.set_defaults(func=_cmd_list)
 
     p_run = sub.add_parser("run", help="Run benchmark tracks")
-    p_run.add_argument("--profile", choices=["fast", "full", "ab"], default="fast")
+    p_run.add_argument("--profile", choices=["v04", "v04-smoke", "fast", "full", "ab"], default="v04")
     p_run.add_argument("--mode", choices=["isolated", "continuous", "both"], default=None)
     p_run.add_argument("--track", action="append", help="Track(s) to execute")
     p_run.add_argument("--cases", action="append", help="Specific case ID(s) to execute")
@@ -422,6 +441,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb_bld = sb_sub.add_parser("build", help="Build the local offline Docker sandbox image")
     p_sb_bld.add_argument("--image", default=DEFAULT_SANDBOX_IMAGE, help="Sandbox image tag")
     p_sb_bld.set_defaults(func=_cmd_sandbox_build)
+
+    p_v04 = sub.add_parser("v04", help="StackBench v0.4 curated public benchmark suite utilities")
+    v04_sub = p_v04.add_subparsers(dest="v04_cmd", required=True)
+    p_v04_chk = v04_sub.add_parser("check", help="Check readiness of all v0.4 packages, datasets, and Docker environments")
+    p_v04_chk.set_defaults(func=_cmd_v04_check)
+
+    p_v04_setup = v04_sub.add_parser("setup", help="Download and cache pinned v0.4 public benchmark slices")
+    p_v04_setup.add_argument("--no-polyglot", action="store_true", help="Skip Aider Polyglot clone/update")
+    p_v04_setup.add_argument("--no-terminal-bench", action="store_true", help="Skip Terminal-Bench 2.0 clone/update")
+    p_v04_setup.set_defaults(func=_cmd_v04_setup)
 
     return parser
 

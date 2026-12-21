@@ -45,6 +45,10 @@ class ChatTranscript:
     def final_text(self) -> str:
         return self.turns[-1].assistant_text if self.turns else ""
 
+    @property
+    def completed_cleanly(self) -> bool:
+        return self.stop_reason == "completed" and self.infra_error is None
+
     def calls_by_turn(self, turn: int) -> list[RecordedToolCall]:
         return [c for c in self.tool_calls if c.turn == turn]
 

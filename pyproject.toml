@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stackbench"
-version = "0.3.0"
+version = "0.4.0"
 description = "Reproducible inference throughput and deterministic quality benchmark suite for local and cloud LLM stacks."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,6 +30,15 @@ web = [
     "playwright>=1.49.0",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
+]
+v04 = [
+    "agentdojo>=0.1.35",
+    "bfcl-eval>=2026.1.0",
+    "webarena-verified>=1.2.0",
+    "huggingface-hub>=0.27.0",
+    "pyarrow>=18.0.0",
+    "pillow>=10.4.0",
+    "playwright>=1.49.0",
 ]
 all = [
     "fastapi>=0.115.0",

@@ -8,7 +8,7 @@ from stackbench.tracks import build_registry
 
 
 def test_v03_version_and_profile_composition(capsys) -> None:
-    assert SUITE_VERSION == "0.3.0"
+    assert SUITE_VERSION == "0.4.0"
     assert set(TRACK_VERSIONS) >= {
         "perf",
         "reso_pipeline",
@@ -69,8 +69,8 @@ def test_v03_version_and_profile_composition(capsys) -> None:
 
     assert cli_main(["list", "--profile", "fast", "--json"]) == 0
     fast_cli = json.loads(capsys.readouterr().out)
-    assert fast_cli["suite_version"] == "0.3.0"
+    assert fast_cli["suite_version"] == "0.4.0"
 
     assert cli_main(["list", "--profile", "full", "--json"]) == 0
     full_cli = json.loads(capsys.readouterr().out)
-    assert full_cli["suite_version"] == "0.3.0"
+    assert full_cli["suite_version"] == "0.4.0"

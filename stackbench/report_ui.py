@@ -904,7 +904,7 @@ function renderHeatmap() {{
     if (key.startsWith('trk:')) {{
       const g = (rv.tracks || {{}})[key.slice(4)];
       if (!g || !g.checks_total) return -1;
-      const rate = typeof g.clean_checks_pass_rate === 'number' ? g.clean_checks_pass_rate : (g.checks_passed / g.checks_total);
+      const rate = typeof g.checks_pass_rate === 'number' ? g.checks_pass_rate : (g.checks_passed / g.checks_total);
       return 100 * rate;
     }}
     return -1;

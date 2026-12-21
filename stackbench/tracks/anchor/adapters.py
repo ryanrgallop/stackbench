@@ -1337,7 +1337,13 @@ def build_anchor_cases(
     languages: list[str] | None = None,
 ) -> list[AiderPolyglotAnchorCase | SweBenchVerifiedAnchorCase]:
     cases: list[AiderPolyglotAnchorCase | SweBenchVerifiedAnchorCase] = []
-    if profile == "fast":
+    if profile == "v04":
+        langs = languages or ["python", "javascript", "go", "cpp"]
+        cases.append(AiderPolyglotAnchorCase(slice_name="hard60", languages=langs))
+    elif profile == "v04-smoke":
+        langs = languages or ["python", "javascript", "go", "cpp"]
+        cases.append(AiderPolyglotAnchorCase(slice_name="fast20", languages=langs))
+    elif profile == "fast":
         slice_name = "hard60" if include_polyglot else "fast20"
         cases.append(AiderPolyglotAnchorCase(slice_name=slice_name, languages=languages))
     elif include_polyglot or profile == "full":

@@ -42,6 +42,30 @@ PROFILE_REPEATS: dict[str, dict[str, int]] = {
         "web_workflow": 1,
         "anchor": 1,
     },
+    "v04": {
+        "perf": 1,
+        "anchor": 1,
+        "terminal_bench": 1,
+        "agentdojo": 1,
+        "bfcl": 1,
+        "longbench_v2": 1,
+        "oolong": 1,
+        "gui_grounding": 1,
+        "image_reading": 1,
+        "webarena": 1,
+    },
+    "v04-smoke": {
+        "perf": 1,
+        "anchor": 1,
+        "terminal_bench": 1,
+        "agentdojo": 1,
+        "bfcl": 1,
+        "longbench_v2": 1,
+        "oolong": 1,
+        "gui_grounding": 1,
+        "image_reading": 1,
+        "webarena": 1,
+    },
     "ab": {
         "perf": 1,
         "reso_pipeline": 3,
@@ -214,11 +238,11 @@ def run_benchmark(
                 fh.flush()
         return result
 
-    # Run perf jobs and deep-context (>=200k) longctx/ruler jobs sequentially to avoid KV-cache thrash/contention.
+    # Run perf, webarena (shared Docker site containers), and deep-context jobs sequentially.
     sequential_jobs = [
         j
         for j in jobs
-        if j.case.track == "perf"
+        if j.case.track in {"perf", "webarena", "longbench_v2", "oolong"}
         or (j.case.track in {"longctx", "ruler"} and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
     ]
     seq_keys = {j.key for j in sequential_jobs}

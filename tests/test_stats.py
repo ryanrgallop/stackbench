@@ -296,11 +296,14 @@ def test_clean_check_gating_capability_pillars_and_shared_cases() -> None:
     ]
 
     sum_a = summarize_records(rec_a)
-    # Non-clean stop on reso_pipeline gets 0 clean checks even though raw partial checks were 10/10.
+    # Non-clean stops retain earned checks in pillar score_pct while strict clean_score_pct tracks clean-only rate.
     assert sum_a["tracks"]["reso_pipeline"]["checks_passed"] == 10
     assert sum_a["tracks"]["reso_pipeline"]["clean_checks_passed"] == 0
     assert sum_a["tracks"]["reso_pipeline"]["unclean_count"] == 1
-    assert sum_a["pillars"]["coding"]["score_pct"] == 50.0  # mean(0% reso_pipeline, 100% anchor)
+    assert sum_a["pillars"]["coding"]["score_pct"] == 100.0
+    assert sum_a["pillars"]["coding"]["clean_score_pct"] == 50.0
+    assert sum_a["pillars"]["coding"]["clean_completion_rate"] == 0.5
+    assert len(sum_a["pillars"]["coding"]["wilson_ci_95"]) == 2
     assert sum_a["pillars"]["data_ctx"]["score_pct"] == 100.0
     assert sum_a["pillars"]["vision_gui"]["score_pct"] == 100.0
 
@@ -308,10 +311,11 @@ def test_clean_check_gating_capability_pillars_and_shared_cases() -> None:
     assert smeta == {"shared_cases": 3, "union_cases": 4, "mismatched": True}
     sum_a_shared = summarize_records(filtered[0])
     sum_b_shared = summarize_records(filtered[1])
-    assert sum_a_shared["pillars"]["coding"]["score_pct"] == 0.0
+    assert sum_a_shared["pillars"]["coding"]["score_pct"] == 100.0
+    assert sum_a_shared["pillars"]["coding"]["clean_score_pct"] == 0.0
     assert sum_b_shared["pillars"]["coding"]["score_pct"] == 100.0
     assert sum_b_shared["composites"]["text_code_pct"] == 100.0
-    assert sum_a_shared["composites"]["text_code_pct"] == 50.0
+    assert sum_a_shared["composites"]["text_code_pct"] == 100.0
 
 
 def test_paired_mcnemar_exact_in_compare_runs() -> None:

@@ -6,16 +6,35 @@ from pathlib import Path
 from stackbench import TRACK_VERSIONS
 from stackbench.packs import Case, MilestoneSuite, TaskPack, load_pack_dir
 from stackbench.tracks.agent import build_agent_cases
+from stackbench.tracks.agentdojo import build_agentdojo_cases
 from stackbench.tracks.anchor import build_anchor_cases
+from stackbench.tracks.bfcl import build_bfcl_cases
 from stackbench.tracks.git_workflow import build_git_workflow_cases
+from stackbench.tracks.gui_vision import build_gui_grounding_cases, build_image_reading_cases
 from stackbench.tracks.legal import build_legal_cases
+from stackbench.tracks.longbench import build_longbench_v2_cases, build_oolong_cases
 from stackbench.tracks.longctx import build_longctx_cases
 from stackbench.tracks.perf import build_perf_cases
 from stackbench.tracks.reso_pipeline.orchestrator import build_reso_cases
 from stackbench.tracks.ruler import build_ruler_cases
 from stackbench.tracks.structured import build_structured_cases
+from stackbench.tracks.terminal_bench import build_terminal_bench_cases
 from stackbench.tracks.vision import build_vision_cases
 from stackbench.tracks.web_workflow import build_web_workflow_cases
+from stackbench.tracks.webarena import build_webarena_cases
+
+V04_TRACKS: frozenset[str] = frozenset(
+    {
+        "agentdojo",
+        "bfcl",
+        "terminal_bench",
+        "longbench_v2",
+        "oolong",
+        "gui_grounding",
+        "image_reading",
+        "webarena",
+    }
+)
 
 
 @dataclass
@@ -63,43 +82,93 @@ def build_registry(
     with_anchor: bool = False,
     include_swebench: bool = False,
     anchor_languages: list[str] | None = None,
+    explicit_tracks: list[str] | None = None,
 ) -> Registry:
     reg = Registry()
-    reg.cases.extend(
-        build_perf_cases(
-            profile=profile,
-            contexts=perf_contexts,
-            concurrencies=perf_concurrencies,
+    req_tracks = set(explicit_tracks or [])
+
+    if profile in {"v04", "v04-smoke"}:
+        if profile == "v04" or "perf" in req_tracks:
+            reg.cases.extend(
+                build_perf_cases(
+                    profile="fast",
+                    contexts=perf_contexts,
+                    concurrencies=perf_concurrencies,
+                )
+            )
+        reg.cases.extend(
+            build_anchor_cases(
+                profile=profile,
+                include_polyglot=True,
+                include_swebench=include_swebench,
+                languages=anchor_languages,
+            )
         )
-    )
-    reg.cases.extend(build_reso_cases(profile=profile, mode=reso_mode))
-    reg.cases.extend(build_git_workflow_cases())
-    reg.cases.extend(build_agent_cases(profile=profile))
-    want_longctx = (profile != "fast") if include_longctx is None else include_longctx
-    if want_longctx:
-        reg.cases.extend(build_longctx_cases(profile=profile, depths=longctx_depths, include_long=include_long))
-    reg.cases.extend(
-        build_ruler_cases(
-            profile=profile,
-            depths=ruler_depths if ruler_depths is not None else longctx_depths,
-            include_long=include_long,
+        reg.cases.extend(build_terminal_bench_cases(profile=profile))
+        reg.cases.extend(build_agentdojo_cases(profile=profile))
+        reg.cases.extend(build_bfcl_cases(profile=profile))
+        reg.cases.extend(build_longbench_v2_cases(profile=profile))
+        reg.cases.extend(build_oolong_cases(profile=profile))
+        if include_vision:
+            reg.cases.extend(build_gui_grounding_cases(profile=profile))
+            reg.cases.extend(build_image_reading_cases(profile=profile))
+        if include_web_workflow:
+            reg.cases.extend(build_webarena_cases(profile=profile))
+    else:
+        reg.cases.extend(
+            build_perf_cases(
+                profile=profile,
+                contexts=perf_contexts,
+                concurrencies=perf_concurrencies,
+            )
         )
-    )
-    if include_legal:
-        reg.cases.extend(build_legal_cases(profile=profile))
-    reg.cases.extend(build_structured_cases(profile=profile))
-    if include_vision:
-        reg.cases.extend(build_vision_cases(profile=profile))
-    if include_web_workflow:
-        reg.cases.extend(build_web_workflow_cases())
-    reg.cases.extend(
-        build_anchor_cases(
-            profile=profile,
-            include_polyglot=with_anchor,
-            include_swebench=include_swebench,
-            languages=anchor_languages,
+        reg.cases.extend(build_reso_cases(profile=profile, mode=reso_mode))
+        reg.cases.extend(build_git_workflow_cases())
+        reg.cases.extend(build_agent_cases(profile=profile))
+        want_longctx = (profile != "fast") if include_longctx is None else include_longctx
+        if want_longctx:
+            reg.cases.extend(
+                build_longctx_cases(profile=profile, depths=longctx_depths, include_long=include_long)
+            )
+        reg.cases.extend(
+            build_ruler_cases(
+                profile=profile,
+                depths=ruler_depths if ruler_depths is not None else longctx_depths,
+                include_long=include_long,
+            )
         )
-    )
+        if include_legal:
+            reg.cases.extend(build_legal_cases(profile=profile))
+        reg.cases.extend(build_structured_cases(profile=profile))
+        if include_vision:
+            reg.cases.extend(build_vision_cases(profile=profile))
+        if include_web_workflow:
+            reg.cases.extend(build_web_workflow_cases())
+        reg.cases.extend(
+            build_anchor_cases(
+                profile=profile,
+                include_polyglot=with_anchor,
+                include_swebench=include_swebench,
+                languages=anchor_languages,
+            )
+        )
+        # Allow explicitly invoking any v0.4 track even under legacy profiles.
+        if "terminal_bench" in req_tracks:
+            reg.cases.extend(build_terminal_bench_cases(profile="v04"))
+        if "agentdojo" in req_tracks:
+            reg.cases.extend(build_agentdojo_cases(profile="v04"))
+        if "bfcl" in req_tracks:
+            reg.cases.extend(build_bfcl_cases(profile="v04"))
+        if "longbench_v2" in req_tracks:
+            reg.cases.extend(build_longbench_v2_cases(profile="v04"))
+        if "oolong" in req_tracks:
+            reg.cases.extend(build_oolong_cases(profile="v04"))
+        if "gui_grounding" in req_tracks:
+            reg.cases.extend(build_gui_grounding_cases(profile="v04"))
+        if "image_reading" in req_tracks:
+            reg.cases.extend(build_image_reading_cases(profile="v04"))
+        if "webarena" in req_tracks:
+            reg.cases.extend(build_webarena_cases(profile="v04"))
 
     if pack_dirs:
         for pdir in pack_dirs:

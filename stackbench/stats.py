@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any
 
 CAPABILITY_PILLARS: dict[str, tuple[str, ...]] = {
-    "coding": ("reso_pipeline", "git_workflow", "anchor"),
-    "data_ctx": ("structured", "ruler", "legal", "longctx"),
-    "agent": ("agent",),
-    "vision_gui": ("vision", "web_workflow"),
+    "coding": ("anchor", "terminal_bench", "reso_pipeline", "git_workflow"),
+    "data_ctx": ("longbench_v2", "oolong", "structured", "ruler", "legal", "longctx"),
+    "agent": ("agentdojo", "bfcl", "agent"),
+    "vision_gui": ("webarena", "gui_grounding", "image_reading", "vision", "web_workflow"),
 }
 
 TEXT_CODE_PILLARS: tuple[str, ...] = ("coding", "data_ctx", "agent")
@@ -122,25 +122,38 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     pillars: dict[str, dict[str, Any]] = {}
     for pname, member_tracks in CAPABILITY_PILLARS.items():
+        track_raw_rates: list[float] = []
         track_clean_rates: list[float] = []
         tracks_included: list[str] = []
         raw_cp = 0
         clean_cp = 0
         ct_tot = 0
         unclean_tot = 0
+        total_scored_p = 0
         for tname in member_tracks:
             g = track_summaries.get(tname)
             if not g or int(g.get("checks_total", 0)) <= 0:
                 continue
             tracks_included.append(tname)
+            track_raw_rates.append(float(g["checks_pass_rate"]))
             track_clean_rates.append(float(g["clean_checks_pass_rate"]))
             raw_cp += int(g["checks_passed"])
             clean_cp += int(g["clean_checks_passed"])
             ct_tot += int(g["checks_total"])
             unclean_tot += int(g["unclean_count"])
+            total_scored_p += int(g["total_scored"])
         if tracks_included:
+            ci_lo, ci_hi = wilson_ci(raw_cp, ct_tot)
+            clean_comp_rate = (
+                (total_scored_p - unclean_tot) / float(total_scored_p)
+                if total_scored_p > 0
+                else 1.0
+            )
             pillars[pname] = {
-                "score_pct": round(100.0 * sum(track_clean_rates) / float(len(track_clean_rates)), 2),
+                "score_pct": round(100.0 * sum(track_raw_rates) / float(len(track_raw_rates)), 2),
+                "clean_score_pct": round(100.0 * sum(track_clean_rates) / float(len(track_clean_rates)), 2),
+                "wilson_ci_95": [round(ci_lo * 100.0, 2), round(ci_hi * 100.0, 2)],
+                "clean_completion_rate": round(clean_comp_rate, 4),
                 "tracks": tracks_included,
                 "clean_checks_passed": clean_cp,
                 "raw_checks_passed": raw_cp,
@@ -150,6 +163,11 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     all_pillar_scores = [p["score_pct"] for p in pillars.values()]
     text_pillar_scores = [pillars[k]["score_pct"] for k in TEXT_CODE_PILLARS if k in pillars]
+    non_perf_raw_rates = [
+        float(g["checks_pass_rate"])
+        for t, g in track_summaries.items()
+        if t != "perf" and int(g.get("checks_total", 0)) > 0
+    ]
     non_perf_clean_rates = [
         float(g["clean_checks_pass_rate"])
         for t, g in track_summaries.items()
@@ -161,6 +179,11 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         else None,
         "text_code_pct": round(sum(text_pillar_scores) / float(len(text_pillar_scores)), 2)
         if text_pillar_scores
+        else None,
+        "track_macro_pct": round(
+            100.0 * sum(non_perf_raw_rates) / float(len(non_perf_raw_rates)), 2
+        )
+        if non_perf_raw_rates
         else None,
         "clean_track_macro_pct": round(
             100.0 * sum(non_perf_clean_rates) / float(len(non_perf_clean_rates)), 2
