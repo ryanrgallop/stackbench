@@ -310,6 +310,7 @@ class ChartQAProCase:
             messages,
             temperature=ctx.temperature,
             seed=ctx.seed,
+            max_tokens=32_768,
             extra_body=ctx.extra.get("extra_body"),
         )
         stop_reason, clean = classify_response_stop_reason(resp)
