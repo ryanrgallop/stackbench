@@ -118,6 +118,27 @@ def _select_stratified_rows(
             rec = dict(r)
             rec["estimated_tokens"] = estimate_bpe_tokens(str(r.get("context") or ""))
             selected.append(rec)
+
+    # Backfill if any domain had fewer rows within [4k, max_tokens] so the slice always meets target total.
+    target_total = sum(quotas.values())
+    if len(selected) < target_total:
+        seen_ids = {str(r.get("_id") or "") for r in selected}
+        leftovers: list[tuple[int, str, dict[str, Any]]] = []
+        for row in rows:
+            rid = str(row.get("_id") or "")
+            if rid in seen_ids:
+                continue
+            est_tok = estimate_bpe_tokens(str(row.get("context") or ""))
+            if est_tok > max_tokens or est_tok < 4_000:
+                continue
+            diff_rank = 0 if str(row.get("difficulty") or "").lower() == "hard" else 1
+            leftovers.append((diff_rank, rid, row))
+        for _, _, r in sorted(leftovers, key=lambda t: (t[0], t[1])):
+            if len(selected) >= target_total:
+                break
+            rec = dict(r)
+            rec["estimated_tokens"] = estimate_bpe_tokens(str(r.get("context") or ""))
+            selected.append(rec)
     return selected
 
 

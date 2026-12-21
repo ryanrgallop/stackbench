@@ -36,7 +36,7 @@ v04 = [
     "bfcl-eval>=2026.1.0",
     "webarena-verified>=1.2.0",
     "huggingface-hub>=0.27.0",
-    "pyarrow>=18.0.0",
+    "pyarrow>=18.0.0,<21.0.0",
     "pillow>=10.4.0",
     "playwright>=1.49.0",
 ]
