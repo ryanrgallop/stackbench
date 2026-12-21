@@ -238,11 +238,11 @@ def run_benchmark(
                 fh.flush()
         return result
 
-    # Run perf, webarena (shared Docker site containers), and deep-context jobs sequentially.
+    # Run perf and deep-context jobs sequentially to avoid KV-cache thrash; webarena uses isolated per-worker containers.
     sequential_jobs = [
         j
         for j in jobs
-        if j.case.track in {"perf", "webarena", "longbench_v2", "oolong"}
+        if j.case.track in {"perf", "longbench_v2", "oolong"}
         or (j.case.track in {"longctx", "ruler"} and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
     ]
     seq_keys = {j.key for j in sequential_jobs}

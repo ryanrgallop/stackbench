@@ -3,12 +3,12 @@ from __future__ import annotations
 import atexit
 import base64
 import os
+import socket
 import statistics
-import subprocess
-import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -234,69 +234,67 @@ _DOM_SUMMARY_JS = """() => {
   };
 }"""
 
-_SITE_LOCK = threading.Lock()
-_ACTIVE_MANAGED_SITE: str | None = None
+_POOL_LOCK = threading.Lock()
+_SITE_POOLS: dict[str, list[tuple[Any, str]]] = {}
+_ALL_MANAGED_MANAGERS: list[Any] = []
 
 
-def _env_cli_cmd() -> list[str]:
-    return [sys.executable, "-m", "webarena_verified", "env"]
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def stop_all_webarena_sites() -> None:
-    global _ACTIVE_MANAGED_SITE
-    with _SITE_LOCK:
-        if _ACTIVE_MANAGED_SITE is not None:
-            subprocess.run(
-                [*_env_cli_cmd(), "stop", "--site", _ACTIVE_MANAGED_SITE],
-                capture_output=True,
-                check=False,
-            )
-            _ACTIVE_MANAGED_SITE = None
+    with _POOL_LOCK:
+        managers = list(_ALL_MANAGED_MANAGERS)
+        _ALL_MANAGED_MANAGERS.clear()
+        _SITE_POOLS.clear()
+    for mgr in managers:
+        try:
+            mgr.stop()
+        except Exception:
+            pass
 
 
 atexit.register(stop_all_webarena_sites)
 
 
-def _ensure_site_running(site: str, override_url: str | None = None) -> tuple[bool, str, str]:
-    global _ACTIVE_MANAGED_SITE
+def _acquire_site_container(site: str, override_url: str | None = None) -> tuple[bool, str, Any | None, str]:
+    """Acquire an isolated ephemeral container for `site` (safe for concurrent runs & workers)."""
     if override_url:
-        return True, override_url.rstrip("/"), ""
+        return True, override_url.rstrip("/"), None, ""
 
-    cfg = _SITE_DEFAULTS[site]
-    url = str(cfg["url"])
+    with _POOL_LOCK:
+        pool = _SITE_POOLS.get(site)
+        if pool:
+            mgr, url = pool.pop()
+            return True, url, mgr, ""
 
-    with _SITE_LOCK:
-        if _ACTIVE_MANAGED_SITE == site:
-            return True, url, ""
-        # Stop any other managed site first so peak RAM stays ~1.1 GiB.
-        if _ACTIVE_MANAGED_SITE is not None:
-            subprocess.run(
-                [*_env_cli_cmd(), "stop", "--site", _ACTIVE_MANAGED_SITE],
-                capture_output=True,
-                check=False,
-            )
-            _ACTIVE_MANAGED_SITE = None
+    try:
+        from webarena_verified.environments.container.manager import ContainerManager
+        from webarena_verified.types.task import WebArenaSite
 
-        proc = subprocess.run(
-            [
-                *_env_cli_cmd(),
-                "start",
-                "--site",
-                site,
-                "--port",
-                str(cfg["port"]),
-                "--env-ctrl-port",
-                str(cfg["env_ctrl_port"]),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return False, url, (proc.stderr or proc.stdout)[-800:]
-        _ACTIVE_MANAGED_SITE = site
-        return True, url, ""
+        mgr = ContainerManager(site=WebArenaSite(site))
+        mgr.container_name = f"stackbench_wa_{site}_{uuid.uuid4().hex[:8]}"
+        p_site = _free_port()
+        p_ctrl = _free_port()
+        while p_ctrl == p_site:
+            p_ctrl = _free_port()
+        res = mgr.start(port=p_site, env_ctrl_port=p_ctrl, wait=True, timeout=240)
+        with _POOL_LOCK:
+            _ALL_MANAGED_MANAGERS.append(mgr)
+        return True, res.url.rstrip("/"), mgr, ""
+    except Exception as exc:
+        return False, "", None, f"{type(exc).__name__}: {exc}"
+
+
+def _release_site_container(site: str, mgr: Any | None, url: str) -> None:
+    if mgr is None:
+        return
+    with _POOL_LOCK:
+        if mgr in _ALL_MANAGED_MANAGERS:
+            _SITE_POOLS.setdefault(site, []).append((mgr, url))
 
 
 def check_webarena_environment() -> dict[str, Any]:
@@ -387,13 +385,11 @@ class WebArenaVerifiedCase:
                 error=env_chk.get("error") or "webarena_environment_not_ready",
             )
 
-        from playwright.sync_api import sync_playwright
-
         override_urls = ctx.extra.get("webarena_urls") or {}
         env_override = os.environ.get(f"STACKBENCH_WEBARENA_{self.site.upper()}_URL")
         override_url = override_urls.get(self.site) or env_override
 
-        ok_site, base_url, site_err = _ensure_site_running(self.site, override_url=override_url)
+        ok_site, base_url, site_mgr, site_err = _acquire_site_container(self.site, override_url=override_url)
         if not ok_site:
             return CaseResult(
                 track=self.track,
@@ -407,6 +403,14 @@ class WebArenaVerifiedCase:
                 steps=0,
                 error=f"webarena_site_start_failed:{site_err}",
             )
+
+        try:
+            return self._run_with_site(client, ctx, base_url)
+        finally:
+            _release_site_container(self.site, site_mgr, base_url)
+
+    def _run_with_site(self, client: OpenAICompatClient, ctx: RunContext, base_url: str) -> CaseResult:
+        from playwright.sync_api import sync_playwright
 
         wa = _build_wa_api(self.site, base_url)
         task = wa.get_task(self.task_id)
