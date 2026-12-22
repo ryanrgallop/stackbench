@@ -31,8 +31,8 @@ LONGBENCH_V2_SYSTEM_PROMPT = (
     '{"answer": "A"} (one of "A", "B", "C", or "D").'
 )
 
-# Curated real-work (domain, sub_domain) quotas: strictly excludes literary novels,
-# detective fiction, memoir ordering, and synthetic many-shot tasks.
+# Curated 72 real-work business/legal/financial/regulatory/docs/tables/chat quotas:
+# excludes literary novels, detective fiction, memoir ordering, synthetic many-shot, and code repo QA.
 SUBDOMAIN_QUOTAS_V04: tuple[tuple[str, str, int], ...] = (
     ("Single-Document QA", "Legal", 12),
     ("Multi-Document QA", "Legal", 10),
@@ -41,7 +41,6 @@ SUBDOMAIN_QUOTAS_V04: tuple[tuple[str, str, int], ...] = (
     ("Single-Document QA", "Governmental", 6),
     ("Multi-Document QA", "Governmental", 6),
     ("Long In-context Learning", "User guide QA", 8),
-    ("Code Repository Understanding", "Code repo QA", 8),
     ("Long Structured Data Understanding", "Table QA", 6),
     ("Long-dialogue History Understanding", "Dialogue history QA", 8),
 )
@@ -49,9 +48,9 @@ SUBDOMAIN_QUOTAS_V04: tuple[tuple[str, str, int], ...] = (
 SUBDOMAIN_QUOTAS_SMOKE: tuple[tuple[str, str, int], ...] = (
     ("Single-Document QA", "Legal", 2),
     ("Multi-Document QA", "Legal", 2),
-    ("Single-Document QA", "Financial", 2),
+    ("Single-Document QA", "Financial", 3),
+    ("Single-Document QA", "Governmental", 1),
     ("Long In-context Learning", "User guide QA", 2),
-    ("Code Repository Understanding", "Code repo QA", 2),
     ("Long Structured Data Understanding", "Table QA", 1),
     ("Long-dialogue History Understanding", "Dialogue history QA", 1),
 )

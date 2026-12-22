@@ -30,9 +30,9 @@ VIEWPORT_H = 900
 DEFAULT_MAX_STEPS = 50
 DEFAULT_WALL_TIMEOUT_S = 0.0
 
-# Pinned 20-task v0.4 slice from WebArena-Verified Hard:
-# 10 shopping (4 RETRIEVE, 4 NAVIGATE, 2 MUTATE) + 10 shopping_admin (4 RETRIEVE, 2 NAVIGATE, 4 MUTATE).
-# Ordered by site so only one site container (~1.1 GiB RAM) is running at a time; RETRIEVE/NAVIGATE run before MUTATE.
+# Pinned 16-task v0.4 slice from WebArena-Verified Hard:
+# 10 shopping (4 RETRIEVE, 4 NAVIGATE, 2 MUTATE) + 6 shopping_admin (2 RETRIEVE, 2 NAVIGATE, 2 MUTATE).
+# Excludes full-history pagination slogs (63, 64, 491, 493).
 WEBARENA_V04_SLICE: tuple[tuple[str, int], ...] = (
     ("shopping", 21),
     ("shopping", 25),
@@ -46,13 +46,9 @@ WEBARENA_V04_SLICE: tuple[tuple[str, int], ...] = (
     ("shopping", 507),
     ("shopping_admin", 11),
     ("shopping_admin", 42),
-    ("shopping_admin", 63),
-    ("shopping_admin", 64),
     ("shopping_admin", 679),
     ("shopping_admin", 707),
     ("shopping_admin", 488),
-    ("shopping_admin", 491),
-    ("shopping_admin", 493),
     ("shopping_admin", 499),
 )
 

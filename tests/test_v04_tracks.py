@@ -85,13 +85,13 @@ def test_v04_and_v04_smoke_registry_composition() -> None:
     by_t: dict[str, int] = {}
     for c in reg.cases:
         by_t[c.track] = by_t.get(c.track, 0) + 1
-    assert by_t["terminal_bench"] == len(TERMINAL_BENCH_V04_SLICE) == 16
+    assert by_t["terminal_bench"] == len(TERMINAL_BENCH_V04_SLICE) == 15
     assert by_t["agentdojo"] == 40
-    assert by_t["bfcl"] == 60
-    assert by_t["longbench_v2"] == 80
-    assert by_t["gui_grounding"] == 60
+    assert by_t["bfcl"] == 48
+    assert by_t["longbench_v2"] == 72
+    assert by_t["gui_grounding"] == 50
     assert by_t["image_reading"] == 30
-    assert by_t["webarena"] == len(WEBARENA_V04_SLICE) == 20
+    assert by_t["webarena"] == len(WEBARENA_V04_SLICE) == 16
 
     smoke = build_registry(profile="v04-smoke")
     smoke_tracks = set(smoke.track_names())

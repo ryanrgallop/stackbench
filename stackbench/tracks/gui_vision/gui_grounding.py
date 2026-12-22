@@ -23,8 +23,8 @@ GUI_GROUNDING_ATTRIBUTION = (
     "ScreenSpot-Pro (Li et al., https://huggingface.co/datasets/likaixin/ScreenSpot-Pro, MIT)"
 )
 
-OSWORLD_G_COUNT = 30
-SCREENSPOT_PRO_COUNT = 30
+OSWORLD_G_COUNT = 25
+SCREENSPOT_PRO_COUNT = 25
 SMOKE_PER_SOURCE = 6
 
 # Diverse professional applications from ScreenSpot-Pro (Dev, Office, OS, Creative).
@@ -289,12 +289,13 @@ class GuiGroundingCase:
         rows = _load_manifest(base)
         if not rows:
             return None, base
+        osw = [r for r in rows if r.get("source") == "osworld_g"]
+        ssp = [r for r in rows if r.get("source") == "screenspot_pro"]
         if self.profile_mode == "v04-smoke":
-            osw = [r for r in rows if r.get("source") == "osworld_g"][:SMOKE_PER_SOURCE]
-            ssp = [r for r in rows if r.get("source") == "screenspot_pro"][:SMOKE_PER_SOURCE]
-            smoke = osw + ssp
-            return (smoke[self.index] if self.index < len(smoke) else None), base
-        return (rows[self.index] if self.index < len(rows) else None), base
+            selected = osw[:SMOKE_PER_SOURCE] + ssp[:SMOKE_PER_SOURCE]
+        else:
+            selected = (osw[:OSWORLD_G_COUNT] + ssp[:SCREENSPOT_PRO_COUNT]) if (osw and ssp) else rows
+        return (selected[self.index] if self.index < len(selected) else None), base
 
     def run(self, client: OpenAICompatClient, ctx: RunContext) -> CaseResult:
         row, base = self._resolve_row(ctx.extra.get("gui_grounding_dir"))

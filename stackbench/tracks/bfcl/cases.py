@@ -27,7 +27,12 @@ BFCL_CATEGORIES: tuple[str, ...] = (
     "multi_turn_miss_param",
 )
 
-BFCL_PER_CATEGORY_V04 = 15
+BFCL_CATEGORY_QUOTAS_V04: dict[str, int] = {
+    "multi_turn_base": 9,
+    "multi_turn_long_context": 9,
+    "multi_turn_miss_func": 15,
+    "multi_turn_miss_param": 15,
+}
 BFCL_PER_CATEGORY_SMOKE = 3
 
 BFCL_SYSTEM_PROMPT = (
@@ -233,7 +238,11 @@ class BFCLMultiTurnCase:
             )
 
         questions, answers = _load_category(self.category)
-        per_cat = BFCL_PER_CATEGORY_SMOKE if self.profile_mode == "v04-smoke" else BFCL_PER_CATEGORY_V04
+        per_cat = (
+            BFCL_PER_CATEGORY_SMOKE
+            if self.profile_mode == "v04-smoke"
+            else BFCL_CATEGORY_QUOTAS_V04[self.category]
+        )
         idxs = _select_indices(len(questions), per_cat)
         if self.slot_index >= len(idxs):
             return CaseResult(
@@ -500,9 +509,9 @@ class BFCLMultiTurnCase:
 
 
 def build_bfcl_cases(*, profile: str = "v04") -> list[BFCLMultiTurnCase]:
-    per_cat = BFCL_PER_CATEGORY_SMOKE if profile == "v04-smoke" else BFCL_PER_CATEGORY_V04
     cases: list[BFCLMultiTurnCase] = []
     for cat in BFCL_CATEGORIES:
+        per_cat = BFCL_PER_CATEGORY_SMOKE if profile == "v04-smoke" else BFCL_CATEGORY_QUOTAS_V04[cat]
         for i in range(per_cat):
             cases.append(BFCLMultiTurnCase(category=cat, slot_index=i, profile_mode=profile))
     return cases

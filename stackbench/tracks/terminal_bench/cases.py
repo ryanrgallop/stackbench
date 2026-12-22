@@ -22,12 +22,12 @@ TERMINAL_BENCH_ATTRIBUTION = (
     "https://github.com/laude-institute/terminal-bench-2, Apache-2.0)"
 )
 
-# Pinned 16-task v0.4 slice spanning git/repo ops, bug fixes, SQL/DB recovery, ETL, logs, security, and systems.
+# Pinned 15-task v0.4 slice spanning git/repo ops, SQL/DB recovery & optimization, ETL,
+# financial document extraction, logs, security, text editing, and systems engineering.
 TERMINAL_BENCH_V04_SLICE: tuple[str, ...] = (
     "git-leak-recovery",
     "git-multibranch",
     "sanitize-git-repo",
-    "cancel-async-tasks",
     "db-wal-recovery",
     "sqlite-db-truncate",
     "query-optimize",
@@ -44,7 +44,7 @@ TERMINAL_BENCH_V04_SLICE: tuple[str, ...] = (
 
 TERMINAL_BENCH_SMOKE_SLICE: tuple[str, ...] = (
     "git-multibranch",
-    "cancel-async-tasks",
+    "sqlite-db-truncate",
     "log-summary-date-ranges",
     "multi-source-data-merger",
 )

@@ -586,22 +586,37 @@ def compare_runs(
     }
 
 
+def _is_multi_check_track(ga: dict[str, Any], gb: dict[str, Any]) -> bool:
+    ta, tb = int(ga.get("total_scored", 0)), int(gb.get("total_scored", 0))
+    ca, cb = int(ga.get("checks_total", 0)), int(gb.get("checks_total", 0))
+    return (ta > 0 and ca > ta * 2) or (tb > 0 and cb > tb * 2)
+
+
 def _compare_groups(
     ga: dict[str, Any],
     gb: dict[str, Any],
     *,
     paired: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    p_val = fisher_exact_two_sided(
-        int(ga["passed"]),
-        int(ga["failed"]),
-        int(gb["passed"]),
-        int(gb["failed"]),
-    )
+    use_checks = _is_multi_check_track(ga, gb)
+    if use_checks:
+        pa, ca = int(ga.get("checks_passed", 0)), int(ga.get("checks_total", 0))
+        pb, cb = int(gb.get("checks_passed", 0)), int(gb.get("checks_total", 0))
+        p_val = fisher_exact_two_sided(pa, max(0, ca - pa), pb, max(0, cb - pb))
+        delta = (pb / cb if cb else 0.0) - (pa / ca if ca else 0.0)
+    else:
+        p_val = fisher_exact_two_sided(
+            int(ga["passed"]),
+            int(ga["failed"]),
+            int(gb["passed"]),
+            int(gb["failed"]),
+        )
+        delta = gb["pass_rate"] - ga["pass_rate"]
     out: dict[str, Any] = {
         "a": ga,
         "b": gb,
-        "pass_rate_delta": gb["pass_rate"] - ga["pass_rate"],
+        "use_checks": use_checks,
+        "pass_rate_delta": delta,
         "fisher_p_value": p_val,
     }
     if paired is not None:
@@ -638,8 +653,9 @@ def format_comparison_markdown(comp: dict[str, Any]) -> str:
     for name, row in rows:
         ga = row["a"]
         gb = row["b"]
-        a_str = _fmt_rate_ci(ga)
-        b_str = _fmt_rate_ci(gb)
+        use_checks = bool(row.get("use_checks"))
+        a_str = _fmt_rate_ci(ga, use_checks=use_checks)
+        b_str = _fmt_rate_ci(gb, use_checks=use_checks)
         a_chk = f"{ga.get('checks_passed', 0)}/{ga.get('checks_total', 0)}"
         b_chk = f"{gb.get('checks_passed', 0)}/{gb.get('checks_total', 0)}"
         delta_pp = row["pass_rate_delta"] * 100.0
@@ -776,7 +792,15 @@ def format_comparison_markdown(comp: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _fmt_rate_ci(g: dict[str, Any]) -> str:
+def _fmt_rate_ci(g: dict[str, Any], *, use_checks: bool = False) -> str:
+    if use_checks:
+        total = int(g.get("checks_total", 0))
+        if total == 0:
+            return "n/a"
+        passed = int(g.get("checks_passed", 0))
+        rate = (passed / total) * 100.0
+        lo, hi = wilson_ci(passed, total)
+        return f"{rate:.1f}% ({passed}/{total}, [{lo * 100.0:.1f}%, {hi * 100.0:.1f}%])"
     total = g.get("total_scored", 0)
     if total == 0:
         return "n/a"
