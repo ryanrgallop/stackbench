@@ -290,7 +290,7 @@ class TerminalBenchCase:
                 image_tag,
                 "sh",
                 "-c",
-                "mkdir -p /logs/verifier && sleep 3600",
+                "mkdir -p /logs/verifier && sleep infinity",
             ],
             capture_output=True,
             text=True,
