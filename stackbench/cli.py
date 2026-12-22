@@ -151,6 +151,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         repeats=args.repeats,
         temperature=args.temperature,
         workers=args.workers,
+        llm_concurrency=args.llm_concurrency,
+        longctx_concurrency=args.longctx_concurrency,
         resume=bool(args.resume),
         retry_infra=not args.no_retry_infra,
         extra=extra,
@@ -339,6 +341,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--max-steps", type=int, default=None, help="Max agent loop steps per coding or web workflow case")
     p_run.add_argument("--max-misclicks", type=int, default=None, help="Max non-interactive misclicks per web_workflow case")
     p_run.add_argument("--workers", type=int, default=4, help="Concurrent worker count for non-perf jobs")
+    p_run.add_argument(
+        "--llm-concurrency",
+        type=int,
+        default=None,
+        help="Max simultaneous in-flight LLM requests across all workers and nested pools (default: --workers; 0 = unlimited)",
+    )
+    p_run.add_argument(
+        "--longctx-concurrency",
+        type=int,
+        default=None,
+        help="Max simultaneous long-document jobs (longbench_v2/oolong; default: 4 for >=500k ctx, 2 otherwise)",
+    )
     p_run.add_argument(
         "--sandbox",
         choices=["auto", "docker", "seatbelt"],

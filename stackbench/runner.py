@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,6 +127,36 @@ def _load_completed_keys(
     return completed
 
 
+_LONGCTX_CONCURRENT_TRACKS = frozenset({"longbench_v2", "oolong"})
+
+_TRACK_SCHEDULE_PRIORITY: dict[str, int] = {
+    "terminal_bench": 0,
+    "webarena": 1,
+    "anchor": 2,
+    "reso_pipeline": 2,
+    "git_workflow": 2,
+    "web_workflow": 2,
+    "bfcl": 3,
+    "legal": 3,
+    "longbench_v2": 4,
+    "oolong": 4,
+    "gui_grounding": 5,
+    "image_reading": 6,
+    "agentdojo": 7,
+    "agent": 7,
+    "structured": 8,
+    "vision": 8,
+}
+
+
+def _default_longctx_concurrency(workers: int, context_window: int) -> int:
+    if workers <= 1:
+        return 1
+    if context_window >= 500_000:
+        return min(workers, 4)
+    return min(workers, 2)
+
+
 def run_benchmark(
     *,
     client: OpenAICompatClient,
@@ -138,6 +169,8 @@ def run_benchmark(
     repeats: int | None = None,
     temperature: float | None = None,
     workers: int = 4,
+    llm_concurrency: int | None = None,
+    longctx_concurrency: int | None = None,
     resume: bool = False,
     retry_infra: bool = True,
     extra: dict[str, Any] | None = None,
@@ -238,11 +271,11 @@ def run_benchmark(
                 fh.flush()
         return result
 
-    # Run perf and deep-context jobs sequentially to avoid KV-cache thrash; webarena uses isolated per-worker containers.
+    # Only perf (and >=200k legacy longctx/ruler sweeps) must run strictly alone.
     sequential_jobs = [
         j
         for j in jobs
-        if j.case.track in {"perf", "longbench_v2", "oolong"}
+        if j.case.track == "perf"
         or (j.case.track in {"longctx", "ruler"} and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
     ]
     seq_keys = {j.key for j in sequential_jobs}
@@ -256,20 +289,72 @@ def run_benchmark(
 
     if other_jobs:
         max_workers = max(1, min(workers, len(other_jobs)))
-        if max_workers == 1:
-            for job in other_jobs:
-                res = _run_one(job)
-                executed += 1
-                if res.status == "infra_error":
-                    infra_errors += 1
-        else:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futs = [pool.submit(_run_one, job) for job in other_jobs]
-                for fut in as_completed(futs):
-                    res = fut.result()
+        eff_llm_conc = (
+            max(0, int(llm_concurrency))
+            if llm_concurrency is not None
+            else (max_workers if max_workers > 1 else 0)
+        )
+        eff_longctx_conc = (
+            max(1, min(max_workers, int(longctx_concurrency)))
+            if longctx_concurrency is not None
+            else _default_longctx_concurrency(max_workers, metadata.context_window)
+        )
+
+        # Longest-processing-time-first ordering by track (stable within each track so e.g. webarena keeps sites grouped).
+        other_jobs.sort(key=lambda j: _TRACK_SCHEDULE_PRIORITY.get(j.case.track, 5))
+
+        prev_conc: int | None = None
+        if hasattr(client, "set_max_concurrency"):
+            prev_conc = client.set_max_concurrency(eff_llm_conc)
+        try:
+            if max_workers == 1:
+                for job in other_jobs:
+                    res = _run_one(job)
                     executed += 1
                     if res.status == "infra_error":
                         infra_errors += 1
+            else:
+                longctx_q = deque(j for j in other_jobs if j.case.track in _LONGCTX_CONCURRENT_TRACKS)
+                normal_q = deque(j for j in other_jobs if j.case.track not in _LONGCTX_CONCURRENT_TRACKS)
+                in_flight: dict[Future[CaseResult], bool] = {}
+                active_longctx = 0
+
+                def _fill(pool: ThreadPoolExecutor) -> None:
+                    nonlocal active_longctx
+                    while len(in_flight) < max_workers:
+                        # Interleave long-context jobs up to eff_longctx_conc without ever blocking a worker thread.
+                        if longctx_q and active_longctx < eff_longctx_conc and (
+                            not normal_q or len(in_flight) >= max_workers - eff_longctx_conc
+                        ):
+                            job = longctx_q.popleft()
+                            in_flight[pool.submit(_run_one, job)] = True
+                            active_longctx += 1
+                        elif normal_q:
+                            job = normal_q.popleft()
+                            in_flight[pool.submit(_run_one, job)] = False
+                        elif longctx_q and active_longctx < eff_longctx_conc:
+                            job = longctx_q.popleft()
+                            in_flight[pool.submit(_run_one, job)] = True
+                            active_longctx += 1
+                        else:
+                            break
+
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    _fill(pool)
+                    while in_flight:
+                        done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                        for fut in done:
+                            was_longctx = in_flight.pop(fut)
+                            if was_longctx:
+                                active_longctx -= 1
+                            res = fut.result()
+                            executed += 1
+                            if res.status == "infra_error":
+                                infra_errors += 1
+                        _fill(pool)
+        finally:
+            if prev_conc is not None and hasattr(client, "set_max_concurrency"):
+                client.set_max_concurrency(prev_conc)
 
     return {
         "run_dir": str(out_dir),

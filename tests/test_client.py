@@ -211,3 +211,40 @@ def test_empty_sse_eof_without_done_raises_infra_error() -> None:
     with pytest.raises(InfraError) as exc_info:
         client.chat([{"role": "user", "content": "hi"}])
     assert exc_info.value.error_type == "stream_error"
+
+
+def test_client_max_concurrency_bounds_in_flight_requests() -> None:
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.04)
+        with lock:
+            active -= 1
+        chunk = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+        return httpx.Response(
+            200,
+            content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    client = OpenAICompatClient(
+        base_url="http://localhost:8000/v1",
+        model="test-model",
+        transport=httpx.MockTransport(handler),
+        max_concurrency=2,
+    )
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: client.chat([{"role": "user", "content": "hi"}]), range(6)))
+    assert len(results) == 6
+    assert all(r.content == "ok" for r in results)
+    assert peak == 2

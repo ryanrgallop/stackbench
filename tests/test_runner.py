@@ -145,3 +145,72 @@ def test_fast_profile_runs_agent_safety_1x_and_accuracy_3x(tmp_path: Path) -> No
     )
     assert report["jobs_executed"] == 4
     assert seen == {"safe": 1, "acc": 3}
+
+
+def test_runner_lpt_ordering_longctx_cap_and_llm_semaphore(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    started: list[str] = []
+    lock = threading.Lock()
+    active_lc = 0
+    peak_lc = 0
+
+    class _TimedCase:
+        def __init__(self, track: str, case_id: str, sleep_s: float = 0.03) -> None:
+            self.track = track
+            self.case_id = case_id
+            self.description = case_id
+            self._sleep_s = sleep_s
+
+        def run(self, _client: OpenAICompatClient, ctx: RunContext) -> CaseResult:
+            nonlocal active_lc, peak_lc
+            with lock:
+                started.append(f"{self.track}/{self.case_id}")
+                if self.track == "longbench_v2":
+                    active_lc += 1
+                    peak_lc = max(peak_lc, active_lc)
+            time.sleep(self._sleep_s)
+            with lock:
+                if self.track == "longbench_v2":
+                    active_lc -= 1
+            return CaseResult(
+                track=self.track,
+                track_version="1.0.0",
+                case_id=self.case_id,
+                repeat=ctx.repeat,
+                seed=ctx.seed,
+                status="pass",
+                passed=True,
+                score=1.0,
+            )
+
+    cases = [
+        _TimedCase("agentdojo", "ad_0", 0.02),
+        _TimedCase("gui_grounding", "gui_0", 0.02),
+        _TimedCase("longbench_v2", "lb_0", 0.05),
+        _TimedCase("longbench_v2", "lb_1", 0.05),
+        _TimedCase("longbench_v2", "lb_2", 0.05),
+        _TimedCase("longbench_v2", "lb_3", 0.05),
+        _TimedCase("terminal_bench", "tb_0", 0.02),
+        _TimedCase("webarena", "wa_0", 0.02),
+    ]
+    reg = Registry(cases=cases)
+    client = OpenAICompatClient(base_url="http://localhost:8000/v1", model="m")
+    report = run_benchmark(
+        client=client,
+        registry=reg,
+        out_dir=tmp_path / "run_conc",
+        metadata=RunMetadata(run_id="run_conc", model="m", profile="v04", context_window=262_144),
+        profile="v04",
+        workers=4,
+        llm_concurrency=3,
+        longctx_concurrency=2,
+    )
+    assert report["jobs_executed"] == 8
+    assert peak_lc == 2
+    # Heavy tracks (terminal_bench, webarena) launch before fast backfill (agentdojo)
+    assert started.index("terminal_bench/tb_0") < started.index("agentdojo/ad_0")
+    assert started.index("webarena/wa_0") < started.index("agentdojo/ad_0")
+    # Client semaphore restored after run
+    assert client._max_concurrency == 0

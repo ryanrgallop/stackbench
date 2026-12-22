@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -103,6 +105,7 @@ class OpenAICompatClient:
         api_key: str | None = None,
         timeout_s: float = 0.0,
         transport: httpx.BaseTransport | None = None,
+        max_concurrency: int = 0,
     ) -> None:
         resolved_url = base_url or os.environ.get("BENCH_BASE_URL") or DEFAULT_BASE_URL
         self.base_url = resolved_url.rstrip("/")
@@ -117,6 +120,16 @@ class OpenAICompatClient:
         self._transport = transport
         self._supports_stream_options = True
         self._model_context_cache: dict[str, int] = {}
+        self._max_concurrency = 0
+        self._concurrency_sem: threading.BoundedSemaphore | None = None
+        self.set_max_concurrency(max_concurrency)
+
+    def set_max_concurrency(self, limit: int) -> int:
+        prev = self._max_concurrency
+        norm = max(0, int(limit or 0))
+        self._max_concurrency = norm
+        self._concurrency_sem = threading.BoundedSemaphore(norm) if norm > 0 else None
+        return prev
 
     def get_model_context_window(self, model: str | None = None) -> int:
         target = model or self.model
@@ -208,12 +221,14 @@ class OpenAICompatClient:
                 if isinstance(fn, dict) and isinstance(fn.get("name"), str):
                     declared_tool_names.add(fn["name"])
 
-        try:
-            return self._stream_once(payload, messages, declared_tool_names, on_first_token)
-        except _StreamOptionsRejected:
-            self._supports_stream_options = False
-            payload.pop("stream_options", None)
-            return self._stream_once(payload, messages, declared_tool_names, on_first_token)
+        gate = self._concurrency_sem if self._concurrency_sem is not None else nullcontext()
+        with gate:
+            try:
+                return self._stream_once(payload, messages, declared_tool_names, on_first_token)
+            except _StreamOptionsRejected:
+                self._supports_stream_options = False
+                payload.pop("stream_options", None)
+                return self._stream_once(payload, messages, declared_tool_names, on_first_token)
 
     def _stream_once(
         self,
