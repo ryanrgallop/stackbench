@@ -492,7 +492,7 @@ class BFCLMultiTurnCase:
                 "category": self.category,
                 "involved_classes": involved_classes,
                 "valid": valid,
-                "checker_result": check_res,
+                "checker_result": json.loads(json.dumps(check_res, default=str)),
                 "failure_reasons": failure_reasons,
                 "attribution": BFCL_ATTRIBUTION,
             },

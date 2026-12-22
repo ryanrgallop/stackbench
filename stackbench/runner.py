@@ -264,7 +264,7 @@ def run_benchmark(
                 steps=0,
                 error=f"harness_error: {type(exc).__name__}: {exc}",
             )
-        line = json.dumps(result.to_sanitized_dict(), sort_keys=True) + "\n"
+        line = json.dumps(result.to_sanitized_dict(), sort_keys=True, default=str) + "\n"
         with write_lock:
             with results_path.open("a", encoding="utf-8") as fh:
                 fh.write(line)
