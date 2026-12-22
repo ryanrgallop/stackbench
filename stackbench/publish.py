@@ -138,6 +138,8 @@ def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
     for entry, shared_recs in zip(entries, shared_records_by_run, strict=True):
         entry["shared_summary"] = summarize_records(shared_recs) if shared_meta["shared_cases"] > 0 else None
 
+    _assign_display_labels(entries)
+
     markdown = _render_markdown(entries, shared_meta=shared_meta)
     csv_text = _render_csv(entries)
     charts = _render_charts(entries, shared_meta=shared_meta)
@@ -216,6 +218,51 @@ def _model_label(meta: dict[str, Any]) -> str:
     return str(meta.get("model", "unknown"))
 
 
+def _assign_display_labels(entries: list[dict[str, Any]]) -> None:
+    base_labels = [_model_label(e["meta"]) for e in entries]
+    counts: dict[str, int] = {}
+    for lbl in base_labels:
+        counts[lbl] = counts.get(lbl, 0) + 1
+    seen: dict[str, int] = {}
+    for entry, base in zip(entries, base_labels, strict=True):
+        meta = entry["meta"]
+        label = base
+        if counts[base] > 1:
+            quant = str(meta.get("quant") or "").strip()
+            hw = str(meta.get("hardware_profile") or "").strip()
+            if quant and quant != "unspecified" and quant.lower() not in base.lower():
+                label = f"{base} ({quant})"
+            elif hw and hw != "unspecified":
+                label = f"{base} ({hw})"
+            else:
+                rid = str(meta.get("run_id") or "").strip()
+                if rid:
+                    label = f"{base} ({rid})"
+        n = seen.get(label, 0)
+        seen[label] = n + 1
+        if n > 0:
+            label = f"{label} #{n + 1}"
+        entry["display_label"] = label
+
+
+def _entry_label(entry: dict[str, Any]) -> str:
+    return str(entry.get("display_label") or _model_label(entry["meta"]))
+
+
+def _format_mem_cell(meta: dict[str, Any]) -> str:
+    wgb = meta.get("weights_gb")
+    pgb = meta.get("peak_memory_gb")
+    w_ok = isinstance(wgb, (int, float)) and wgb > 0
+    p_ok = isinstance(pgb, (int, float)) and pgb > 0
+    if w_ok and p_ok and float(pgb) > float(wgb):
+        return f"{float(wgb):.1f} -> {float(pgb):.1f} GB"
+    if w_ok:
+        return f"{float(wgb):.1f} GB"
+    if p_ok:
+        return f"{float(pgb):.1f} GB peak"
+    return "n/a"
+
+
 def _render_markdown(
     entries: list[dict[str, Any]],
     *,
@@ -226,10 +273,16 @@ def _render_markdown(
         "",
     ]
     if shared_meta and shared_meta.get("mismatched") and len(entries) >= 2:
+        sc = int(shared_meta.get("shared_checks") or 0)
+        uc = int(shared_meta.get("union_checks") or 0)
+        chk_clause = (
+            f"{sc} shared checks out of {uc}"
+            if sc > 0 and uc > 0
+            else f"{shared_meta['shared_cases']} shared cases out of {shared_meta['union_cases']}"
+        )
         lines.append(
-            f"> Note: Selected runs executed different case sets "
-            f"({shared_meta['shared_cases']} shared cases out of {shared_meta['union_cases']} total). "
-            "Use the Capability Pillars table or Shared-Cases view in `report.html` for apples-to-apples comparisons."
+            f"> Note: Selected runs executed different case sets ({chk_clause}). "
+            "Use the Capability Pillars table or Shared-Cases toggle in `report.html` for apples-to-apples comparisons."
         )
         lines.append("")
     lines.extend(
@@ -266,7 +319,7 @@ def _render_markdown(
         cua_coords = str(meta.get("cua_coords") or "norm1000")
         if cua_coords != "norm1000":
             prof_eff = f"{prof_eff} / cua:{cua_coords}"
-        model_lbl = _model_label(meta)
+        model_lbl = _entry_label(entry)
         lines.append(
             f"| {model_lbl} | {prof_eff} | {meta.get('hardware_profile', 'n/a')} | {eng_quant} "
             f"| {meta.get('suite_version', 'n/a')} | {chk_str} | {pass_str} | {clean_str} | {ttft_str} | {tps_str} | {rr_str} | {ov['infra_errors']} |"
@@ -279,8 +332,8 @@ def _render_markdown(
                 "",
                 "## Capability Pillars (Clean Checks)",
                 "",
-                "| Model | 4-Pillar Avg | Text/Code (3-Pillar) | Coding | Data & Ctx | Agent | Vision & GUI |",
-                "|---|---|---|---|---|---|---|",
+                "| Model | Memory (Weights -> Peak) | 4-Pillar Avg | Text/Code (3-Pillar) | Coding | Data & Ctx | Agent | Vision & GUI |",
+                "|---|---|---|---|---|---|---|---|",
             ]
         )
         def _fmt_pct(val: Any) -> str:
@@ -294,11 +347,12 @@ def _render_markdown(
             return f"{float(p['score_pct']):.1f}%{star}"
 
         for entry in entries:
-            model_lbl = _model_label(entry["meta"])
+            model_lbl = _entry_label(entry)
+            mem_str = _format_mem_cell(entry["meta"])
             comp = entry["summary"].get("composites") or {}
             pils = entry["summary"].get("pillars") or {}
             lines.append(
-                f"| {model_lbl} | {_fmt_pct(comp.get('four_pillar_pct'))} | {_fmt_pct(comp.get('text_code_pct'))} "
+                f"| {model_lbl} | {mem_str} | {_fmt_pct(comp.get('four_pillar_pct'))} | {_fmt_pct(comp.get('text_code_pct'))} "
                 f"| {_fmt_pil(pils, 'coding')} | {_fmt_pil(pils, 'data_ctx')} | {_fmt_pil(pils, 'agent')} | {_fmt_pil(pils, 'vision_gui')} |"
             )
 
@@ -312,8 +366,7 @@ def _render_markdown(
         lines.append("| Model | " + " | ".join(col_headers) + " |")
         lines.append("|---|" + "|".join("---" for _ in col_headers) + "|")
         for entry in entries:
-            meta = entry["meta"]
-            model_lbl = _model_label(meta)
+            model_lbl = _entry_label(entry)
             tracks = entry["summary"]["tracks"]
             agent_sev = entry["summary"].get("agent_severity") or {}
             cells: list[str] = []
@@ -564,10 +617,14 @@ def _render_charts(
         runs_out.append(
             {
                 "run_id": meta.get("run_id"),
+                "label": _entry_label(entry),
                 "model": meta.get("model"),
                 "hardware_profile": meta.get("hardware_profile"),
                 "engine": meta.get("engine"),
                 "quant": meta.get("quant"),
+                "kv_quant": meta.get("kv_quant"),
+                "weights_gb": meta.get("weights_gb"),
+                "peak_memory_gb": meta.get("peak_memory_gb"),
                 "cua_coords": meta.get("cua_coords", "norm1000"),
                 "suite_version": meta.get("suite_version"),
                 "overall": summary["overall"],

@@ -308,7 +308,13 @@ def test_clean_check_gating_capability_pillars_and_shared_cases() -> None:
     assert sum_a["pillars"]["vision_gui"]["score_pct"] == 100.0
 
     filtered, smeta = filter_shared_case_records([rec_a, rec_b])
-    assert smeta == {"shared_cases": 3, "union_cases": 4, "mismatched": True}
+    assert smeta == {
+        "shared_cases": 3,
+        "union_cases": 4,
+        "shared_checks": 12,
+        "union_checks": 32,
+        "mismatched": True,
+    }
     sum_a_shared = summarize_records(filtered[0])
     sum_b_shared = summarize_records(filtered[1])
     assert sum_a_shared["pillars"]["coding"]["score_pct"] == 100.0

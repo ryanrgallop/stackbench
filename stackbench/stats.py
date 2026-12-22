@@ -222,6 +222,16 @@ def filter_shared_case_records(
     shared_cases = set.intersection(*case_sets) if case_sets else set()
     mismatched = any(s != shared_cases for s in case_sets)
 
+    checks_by_case: dict[tuple[str, str], int] = {}
+    for recs in records_by_run:
+        for r in recs:
+            if r.get("track") == "perf" or r.get("status") not in {"pass", "fail"}:
+                continue
+            key = (str(r.get("track", "")), str(r.get("case_id", "")))
+            ct = int(r.get("checks_total") or 1)
+            if key not in checks_by_case or ct > checks_by_case[key]:
+                checks_by_case[key] = ct
+
     filtered: list[list[dict[str, Any]]] = []
     for recs in records_by_run:
         filtered.append(
@@ -232,9 +242,13 @@ def filter_shared_case_records(
                 or (str(r.get("track", "")), str(r.get("case_id", ""))) in shared_cases
             ]
         )
+    shared_checks = sum(checks_by_case.get(k, 1) for k in shared_cases)
+    union_checks = sum(checks_by_case.get(k, 1) for k in union_cases)
     return filtered, {
         "shared_cases": len(shared_cases),
         "union_cases": len(union_cases),
+        "shared_checks": shared_checks,
+        "union_checks": union_checks,
         "mismatched": mismatched,
     }
 
