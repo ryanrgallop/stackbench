@@ -420,6 +420,8 @@ class TerminalBenchCase:
                                 timeout=cmd_timeout,
                                 check=False,
                             )
+                            if ep.returncode != 0 and "is not running" in (ep.stderr or ""):
+                                raise InfraError("container_not_running", (ep.stderr or "").strip())
                             payload = {
                                 "returncode": ep.returncode,
                                 "stdout": _truncate_output(ep.stdout or ""),
@@ -469,6 +471,8 @@ class TerminalBenchCase:
                         timeout=300,
                         check=False,
                     )
+                    if vproc.returncode != 0 and "is not running" in (vproc.stderr or ""):
+                        raise InfraError("container_not_running", (vproc.stderr or "").strip())
                     passed, score, verify_details = _parse_reward(cid, vproc.returncode)
                     verify_details["verify_stdout_tail"] = (vproc.stdout or "")[-1200:]
                     verify_details["verify_stderr_tail"] = (vproc.stderr or "")[-800:]
