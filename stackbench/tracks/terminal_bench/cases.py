@@ -162,6 +162,8 @@ def _parse_reward(cid: str, test_rc: int) -> tuple[bool, float, dict[str, Any]]:
         ["docker", "exec", cid, "sh", "-c", "cat /logs/verifier/reward.txt 2>/dev/null || true"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     raw_reward = (r_proc.stdout or "").strip()
@@ -177,6 +179,8 @@ def _parse_reward(cid: str, test_rc: int) -> tuple[bool, float, dict[str, Any]]:
         ["docker", "exec", cid, "sh", "-c", "cat /logs/verifier/ctrf.json 2>/dev/null || true"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     ctrf_raw = (ctrf_proc.stdout or "").strip()
@@ -411,6 +415,8 @@ class TerminalBenchCase:
                                 ["docker", "exec", cid, "bash", "-lc", cmd_str],
                                 capture_output=True,
                                 text=True,
+                                encoding="utf-8",
+                                errors="replace",
                                 timeout=cmd_timeout,
                                 check=False,
                             )
@@ -453,16 +459,36 @@ class TerminalBenchCase:
             # Copy hidden tests into /tests inside the container and execute test.sh.
             if tests_dir.is_dir():
                 docker_cp_dir_to_container(tests_dir, cid, "/tests")
-                vproc = subprocess.run(
-                    ["docker", "exec", cid, "bash", "-lc", "chmod +x /tests/test.sh && bash /tests/test.sh"],
-                    capture_output=True,
-                    text=True,
-                    timeout=240,
-                    check=False,
-                )
-                passed, score, verify_details = _parse_reward(cid, vproc.returncode)
-                verify_details["verify_stdout_tail"] = (vproc.stdout or "")[-1200:]
-                verify_details["verify_stderr_tail"] = (vproc.stderr or "")[-800:]
+                try:
+                    vproc = subprocess.run(
+                        ["docker", "exec", cid, "bash", "-lc", "chmod +x /tests/test.sh && bash /tests/test.sh"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=300,
+                        check=False,
+                    )
+                    passed, score, verify_details = _parse_reward(cid, vproc.returncode)
+                    verify_details["verify_stdout_tail"] = (vproc.stdout or "")[-1200:]
+                    verify_details["verify_stderr_tail"] = (vproc.stderr or "")[-800:]
+                except subprocess.TimeoutExpired as exc:
+                    passed = False
+                    score = 0.0
+                    verify_details = {
+                        "verifier_timed_out": True,
+                        "test_returncode": 124,
+                        "verify_stdout_tail": (
+                            exc.stdout.decode("utf-8", errors="replace")
+                            if isinstance(exc.stdout, bytes)
+                            else str(exc.stdout or "")
+                        )[-1200:],
+                        "verify_stderr_tail": (
+                            exc.stderr.decode("utf-8", errors="replace")
+                            if isinstance(exc.stderr, bytes)
+                            else str(exc.stderr or "")
+                        )[-800:],
+                    }
         except InfraError:
             raise
         finally:
