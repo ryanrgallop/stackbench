@@ -193,3 +193,203 @@ def test_replay_static_html_export_and_cli(tmp_path: Path, capsys) -> None:
     # Also test direct helper with case filter
     out2 = export_static_replay_html(run_a, tmp_path / "filtered.html", case_ids=["paragon_mls_export"])
     assert out2.is_file()
+
+
+def test_replay_v04_webarena_gui_chart_and_terminal_bench(tmp_path: Path) -> None:
+    run_a = tmp_path / "v04_a"
+    run_a.mkdir()
+    (run_a / "meta.json").write_text(
+        json.dumps({"run_id": "v04_a", "model": "m1", "weights": "Model-A", "suite_version": "0.4.0"}),
+        encoding="utf-8",
+    )
+    (run_a / "transcripts").mkdir()
+    for sub in ("wa_shopping_21_r0", "gui_00_r0", "chart_00_r0"):
+        (run_a / "frames" / sub).mkdir(parents=True)
+    (run_a / "frames" / "wa_shopping_21_r0" / "step_00.png").write_bytes(_TINY_PNG)
+    (run_a / "frames" / "wa_shopping_21_r0" / "step_01.png").write_bytes(_TINY_PNG)
+    (run_a / "frames" / "gui_00_r0" / "screen_00.png").write_bytes(_TINY_PNG)
+    (run_a / "frames" / "chart_00_r0" / "chart_00.png").write_bytes(_TINY_PNG)
+
+    (run_a / "transcripts" / "webarena__wa_shopping_21_r0.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "event": "start",
+                        "objective_prompt": "Find reviewer names",
+                        "image_paths": ["frames/wa_shopping_21_r0/step_00.png"],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step",
+                        "step": 1,
+                        "elapsed_s": 1.8,
+                        "step_s": 1.8,
+                        "decode_tok_s": 62.0,
+                        "reasoning_tokens": 55,
+                        "visible_tokens": 12,
+                        "reasoning": "Click Reviews tab",
+                        "action_summary": "click (420, 610)",
+                        "click_x": 420.0,
+                        "click_y": 610.0,
+                        "image_paths": ["frames/wa_shopping_21_r0/step_01.png"],
+                        "tool_calls": [{"name": "click", "arguments": {"x": 420, "y": 610}, "output": {"ok": True}}],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (run_a / "transcripts" / "gui_grounding__gui_00_r0.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "start", "objective_prompt": "Click Save icon", "image_paths": ["frames/gui_00_r0/screen_00.png"]}),
+                json.dumps(
+                    {
+                        "event": "step",
+                        "step": 1,
+                        "reasoning": "Save icon is top-left",
+                        "assistant_text": '{"x": 500, "y": 500}',
+                        "click_x": 500.0,
+                        "click_y": 500.0,
+                        "action_summary": "click (500, 500) HIT",
+                        "image_paths": ["frames/gui_00_r0/screen_00.png"],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (run_a / "transcripts" / "image_reading__chart_00_r0.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "start", "objective_prompt": "Read 2024 sales", "image_paths": ["frames/chart_00_r0/chart_00.png"]}),
+                json.dumps(
+                    {
+                        "event": "step",
+                        "step": 1,
+                        "reasoning": "Bar shows 42",
+                        "assistant_text": '{"answer": "42"}',
+                        "action_summary": "answer='42' (expected '42')",
+                        "image_paths": ["frames/chart_00_r0/chart_00.png"],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (run_a / "transcripts" / "terminal_bench__tb2_git-multibranch_r0.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "start", "objective_prompt": "Configure nginx multibranch"}),
+                json.dumps(
+                    {
+                        "event": "step",
+                        "step": 1,
+                        "elapsed_s": 3.1,
+                        "step_s": 3.1,
+                        "reasoning": "Check git status first",
+                        "reasoning_tokens": 30,
+                        "visible_tokens": 10,
+                        "tool_calls": [
+                            {
+                                "name": "run_bash",
+                                "arguments": {"command": "git status"},
+                                "output": {"returncode": 0, "stdout": "On branch main\n", "stderr": ""},
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    records = [
+        {
+            "track": "webarena",
+            "case_id": "wa_shopping_21",
+            "repeat": 0,
+            "status": "pass",
+            "passed": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "steps": 1,
+            "transcript_path": "transcripts/webarena__wa_shopping_21_r0.jsonl",
+            "telemetry": {"total_s": 1.8},
+            "details": {"objective": "Find reviewer names"},
+        },
+        {
+            "track": "gui_grounding",
+            "case_id": "gui_00",
+            "repeat": 0,
+            "status": "pass",
+            "passed": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "steps": 1,
+            "transcript_path": "transcripts/gui_grounding__gui_00_r0.jsonl",
+            "telemetry": {"total_s": 0.9},
+            "details": {
+                "objective": "Click Save icon",
+                "image_path": "frames/gui_00_r0/screen_00.png",
+                "bbox_xyxy": [400.0, 400.0, 600.0, 600.0],
+                "img_size": [1000, 1000],
+                "trajectory": [{"x": 500.0, "y": 500.0, "hit": True}],
+            },
+        },
+        {
+            "track": "image_reading",
+            "case_id": "chart_00",
+            "repeat": 0,
+            "status": "pass",
+            "passed": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "steps": 1,
+            "transcript_path": "transcripts/image_reading__chart_00_r0.jsonl",
+            "telemetry": {"total_s": 0.6},
+            "details": {"objective": "Read 2024 sales", "image_path": "frames/chart_00_r0/chart_00.png"},
+        },
+        {
+            "track": "terminal_bench",
+            "case_id": "tb2_git-multibranch",
+            "repeat": 0,
+            "status": "pass",
+            "passed": True,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "steps": 1,
+            "transcript_path": "transcripts/terminal_bench__tb2_git-multibranch_r0.jsonl",
+            "telemetry": {"total_s": 3.1},
+            "details": {"objective": "Configure nginx multibranch"},
+        },
+    ]
+    (run_a / "results.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    client = TestClient(create_replay_app(run_a))
+    idx = client.get("/api/index").json()
+    assert [c["track"] for c in idx["cases"]] == ["webarena", "gui_grounding", "image_reading", "terminal_bench"]
+
+    wa = client.get("/api/case", params={"track": "webarena", "case_id": "wa_shopping_21", "repeat": 0}).json()
+    assert len(wa["a"]["steps"]) == 2  # landing frame + step 1
+    assert wa["a"]["steps"][1]["click_x"] == 420.0
+    assert wa["a"]["steps"][1]["image_url"] == "/api/asset/a/frames/wa_shopping_21_r0/step_01.png"
+
+    gui = client.get("/api/case", params={"track": "gui_grounding", "case_id": "gui_00", "repeat": 0}).json()
+    assert gui["vision_meta"]["screens"][0]["boxes"] == [[400.0, 400.0, 600.0, 600.0]]
+    assert gui["a"]["trajectory"] == [{"x": 500.0, "y": 500.0, "hit": True}]
+
+    tb = client.get("/api/case", params={"track": "terminal_bench", "case_id": "tb2_git-multibranch", "repeat": 0}).json()
+    assert tb["a"]["steps"][0]["tool_calls"][0]["summary"] == "$ git status"
+    assert "[exit 0]" in tb["a"]["steps"][0]["tool_calls"][0]["detail"]
+
+    html_out = export_static_replay_html(run_a, tmp_path / "v04_replay.html")
+    html_txt = html_out.read_text(encoding="utf-8")
+    assert "data:image/png;base64," in html_txt
+    assert find_leak_violations(html_txt) == []

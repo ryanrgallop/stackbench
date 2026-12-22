@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -358,17 +359,52 @@ class ChartQAProCase:
         failure_reasons = [] if ok else [f"wrong_answer:got={got!r},expected={row['answer']!r}"]
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
+        run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
+        frame_rel = f"frames/{self.case_id}_r{ctx.repeat}/chart_00{img_path.suffix.lower() or '.jpg'}"
+        frame_abs = run_dir / frame_rel
+        frame_abs.parent.mkdir(parents=True, exist_ok=True)
+        if not frame_abs.exists():
+            shutil.copy2(img_path, frame_abs)
+
+        tel = resp.telemetry
         append_transcript_record(
             t_abs,
             {
-                "event": "turn",
+                "event": "start",
+                "track": self.track,
+                "case_id": self.case_id,
+                "repeat": ctx.repeat,
+                "item_id": row["item_id"],
+                "question_type": row["question_type"],
+                "objective_prompt": row["question"],
+                "image_paths": [frame_rel],
+            },
+        )
+        append_transcript_record(
+            t_abs,
+            {
+                "event": "step",
+                "step": 1,
                 "item_id": row["item_id"],
                 "question_type": row["question_type"],
                 "question": row["question"],
                 "expected": row["answer"],
                 "got": got,
                 "passed": ok,
+                "elapsed_s": round(float(tel.total_s or 0.0), 2),
+                "step_s": round(float(tel.total_s or 0.0), 2),
+                "ttft_s": tel.ttft_s,
+                "decode_tok_s": tel.decode_tok_s,
+                "prompt_tokens": tel.prompt_tokens,
+                "completion_tokens": tel.completion_tokens,
+                "reasoning_tokens": tel.reasoning_tokens,
+                "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                "finish_reason": tel.finish_reason,
+                "stop_reason": stop_reason,
+                "reasoning": resp.reasoning,
                 "assistant_text": resp.content,
+                "action_summary": f"answer={got!r} (expected {row['answer']!r})",
+                "image_paths": [frame_rel],
             },
         )
 
@@ -391,8 +427,10 @@ class ChartQAProCase:
             details={
                 "item_id": row["item_id"],
                 "question_type": row["question_type"],
+                "objective": row["question"],
                 "expected": row["answer"],
                 "got": got,
+                "image_path": frame_rel,
                 "failure_reasons": failure_reasons,
                 "attribution": CHARTQAPRO_ATTRIBUTION,
             },

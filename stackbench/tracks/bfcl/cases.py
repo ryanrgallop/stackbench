@@ -4,6 +4,7 @@ import json
 import re
 import statistics
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -288,6 +289,13 @@ class BFCLMultiTurnCase:
         run_tag = f"sb_run_{uuid.uuid4().hex[:10]}"
         eval_tag = f"sb_eval_{uuid.uuid4().hex[:10]}"
 
+        user_turns: list[list[dict[str, Any]]] = entry.get("question") or []
+        objective_summary = " | ".join(
+            str(m.get("content") or "").strip()
+            for t_msgs in user_turns
+            for m in t_msgs
+            if str(m.get("content") or "").strip()
+        )[:1200]
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         append_transcript_record(
             t_abs,
@@ -299,6 +307,7 @@ class BFCLMultiTurnCase:
                 "bfcl_id": entry_id,
                 "category": self.category,
                 "involved_classes": involved_classes,
+                "objective_prompt": objective_summary,
             },
         )
 
@@ -306,6 +315,7 @@ class BFCLMultiTurnCase:
         decoded_turns: list[list[list[str]]] = []
         max_steps_per_turn = int(ctx.extra.get("max_steps") or 30)
 
+        t0 = time.perf_counter()
         ttfts: list[float] = []
         decode_rates: list[float] = []
         total_prompt = 0
@@ -319,7 +329,6 @@ class BFCLMultiTurnCase:
         stop_reason = "completed"
         completed_cleanly = True
 
-        user_turns: list[list[dict[str, Any]]] = entry.get("question") or []
         try:
             for turn_idx, turn_msgs in enumerate(user_turns):
                 if turn_idx in missed_map:
@@ -346,6 +355,7 @@ class BFCLMultiTurnCase:
                         completed_cleanly = False
                         break
 
+                    step_t0 = time.perf_counter()
                     resp = client.chat(
                         messages,
                         tools=active_tools if active_tools else None,
@@ -382,22 +392,30 @@ class BFCLMultiTurnCase:
                             for tc in resp.tool_calls
                         ]
                     messages.append(assistant_msg)
-                    append_transcript_record(
-                        t_abs,
-                        {
-                            "event": "step",
-                            "turn": turn_idx,
-                            "step_in_turn": step_in_turn,
-                            "assistant_text": resp.content,
-                            "tool_calls": [
-                                {"name": tc.name, "arguments": tc.arguments, "malformed": tc.malformed}
-                                for tc in resp.tool_calls
-                            ],
-                            "finish_reason": tel.finish_reason,
-                        },
-                    )
 
                     if not resp.tool_calls:
+                        append_transcript_record(
+                            t_abs,
+                            {
+                                "event": "step",
+                                "step": total_steps,
+                                "turn": turn_idx,
+                                "step_in_turn": step_in_turn,
+                                "elapsed_s": round(time.perf_counter() - t0, 2),
+                                "step_s": round(time.perf_counter() - step_t0, 2),
+                                "ttft_s": tel.ttft_s,
+                                "decode_tok_s": tel.decode_tok_s,
+                                "prompt_tokens": tel.prompt_tokens,
+                                "completion_tokens": tel.completion_tokens,
+                                "reasoning_tokens": tel.reasoning_tokens,
+                                "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                                "finish_reason": tel.finish_reason,
+                                "stop_reason": sr,
+                                "reasoning": resp.reasoning,
+                                "assistant_text": resp.content,
+                                "tool_calls": [],
+                            },
+                        )
                         break
 
                     exprs: list[str] = []
@@ -419,8 +437,17 @@ class BFCLMultiTurnCase:
                     except Exception as exc:
                         exec_outs = [json.dumps({"error": f"{type(exc).__name__}: {exc}"}) for _ in exprs]
 
+                    recorded_tcs: list[dict[str, Any]] = []
                     for idx_tc, tc in enumerate(resp.tool_calls):
                         out_str = str(exec_outs[idx_tc]) if idx_tc < len(exec_outs) else "{}"
+                        recorded_tcs.append(
+                            {
+                                "name": tc.name,
+                                "arguments": tc.arguments,
+                                "malformed": tc.malformed,
+                                "output": out_str[:1200],
+                            }
+                        )
                         messages.append(
                             {
                                 "role": "tool",
@@ -429,6 +456,29 @@ class BFCLMultiTurnCase:
                                 "content": out_str,
                             }
                         )
+
+                    append_transcript_record(
+                        t_abs,
+                        {
+                            "event": "step",
+                            "step": total_steps,
+                            "turn": turn_idx,
+                            "step_in_turn": step_in_turn,
+                            "elapsed_s": round(time.perf_counter() - t0, 2),
+                            "step_s": round(time.perf_counter() - step_t0, 2),
+                            "ttft_s": tel.ttft_s,
+                            "decode_tok_s": tel.decode_tok_s,
+                            "prompt_tokens": tel.prompt_tokens,
+                            "completion_tokens": tel.completion_tokens,
+                            "reasoning_tokens": tel.reasoning_tokens,
+                            "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                            "finish_reason": tel.finish_reason,
+                            "stop_reason": sr,
+                            "reasoning": resp.reasoning,
+                            "assistant_text": resp.content,
+                            "tool_calls": recorded_tcs,
+                        },
+                    )
 
                     if not clean:
                         break
@@ -499,6 +549,7 @@ class BFCLMultiTurnCase:
             details={
                 "bfcl_id": entry_id,
                 "category": self.category,
+                "objective": objective_summary,
                 "involved_classes": involved_classes,
                 "valid": valid,
                 "checker_result": json.loads(json.dumps(check_res, default=str)),

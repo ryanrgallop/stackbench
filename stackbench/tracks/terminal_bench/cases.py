@@ -275,6 +275,7 @@ class TerminalBenchCase:
                 "slug": self.slug,
                 "image": image_tag,
                 "max_steps": max_steps,
+                "objective_prompt": instruction[:2000],
             },
         )
 
@@ -358,6 +359,7 @@ class TerminalBenchCase:
                         }
                     )
 
+                step_t0 = time.perf_counter()
                 resp = client.chat(
                     messages,
                     tools=TB_TOOLS,
@@ -394,18 +396,40 @@ class TerminalBenchCase:
                     ]
                 messages.append(assistant_msg)
 
-                step_tool_logs: list[dict[str, Any]] = []
+                step_tool_calls: list[dict[str, Any]] = []
                 if not resp.tool_calls:
                     append_transcript_record(
                         t_abs,
-                        {"event": "step", "step": steps, "assistant_text": resp.content, "finish_reason": tel.finish_reason},
+                        {
+                            "event": "step",
+                            "step": steps,
+                            "elapsed_s": round(time.perf_counter() - t0, 2),
+                            "step_s": round(time.perf_counter() - step_t0, 2),
+                            "ttft_s": tel.ttft_s,
+                            "decode_tok_s": tel.decode_tok_s,
+                            "prompt_tokens": tel.prompt_tokens,
+                            "completion_tokens": tel.completion_tokens,
+                            "reasoning_tokens": tel.reasoning_tokens,
+                            "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                            "finish_reason": tel.finish_reason,
+                            "stop_reason": sr,
+                            "reasoning": resp.reasoning,
+                            "assistant_text": resp.content,
+                            "tool_calls": [],
+                        },
                     )
                     break
 
                 for tc in resp.tool_calls:
                     if tc.name != "run_bash":
                         tool_out = json.dumps({"error": f"Unknown tool: {tc.name}"})
-                        step_tool_logs.append({"name": tc.name, "error": "unknown_tool"})
+                        step_tool_calls.append(
+                            {
+                                "name": tc.name,
+                                "arguments": tc.arguments if isinstance(tc.arguments, dict) else {},
+                                "output": {"ok": False, "error": "unknown_tool"},
+                            }
+                        )
                     else:
                         args = tc.arguments if isinstance(tc.arguments, dict) else {}
                         cmd_str = str(args.get("command") or "")
@@ -434,7 +458,17 @@ class TerminalBenchCase:
                                 "stderr": f"command_timed_out_after_{cmd_timeout}s",
                             }
                         tool_out = json.dumps(payload)
-                        step_tool_logs.append({"command": cmd_str[:300], "returncode": payload["returncode"]})
+                        step_tool_calls.append(
+                            {
+                                "name": "run_bash",
+                                "arguments": {"command": cmd_str},
+                                "output": {
+                                    "returncode": payload["returncode"],
+                                    "stdout": payload["stdout"][:2000],
+                                    "stderr": payload["stderr"][:1000],
+                                },
+                            }
+                        )
 
                     messages.append(
                         {
@@ -450,9 +484,19 @@ class TerminalBenchCase:
                     {
                         "event": "step",
                         "step": steps,
-                        "assistant_text": resp.content,
-                        "tool_logs": step_tool_logs,
+                        "elapsed_s": round(time.perf_counter() - t0, 2),
+                        "step_s": round(time.perf_counter() - step_t0, 2),
+                        "ttft_s": tel.ttft_s,
+                        "decode_tok_s": tel.decode_tok_s,
+                        "prompt_tokens": tel.prompt_tokens,
+                        "completion_tokens": tel.completion_tokens,
+                        "reasoning_tokens": tel.reasoning_tokens,
+                        "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
                         "finish_reason": tel.finish_reason,
+                        "stop_reason": sr,
+                        "reasoning": resp.reasoning,
+                        "assistant_text": resp.content,
+                        "tool_calls": step_tool_calls,
                     },
                 )
                 if not clean:
@@ -546,6 +590,7 @@ class TerminalBenchCase:
             details={
                 "slug": self.slug,
                 "image": image_tag,
+                "objective": instruction[:800],
                 "verify": verify_details,
                 "failure_reasons": failure_reasons,
                 "attribution": TERMINAL_BENCH_ATTRIBUTION,

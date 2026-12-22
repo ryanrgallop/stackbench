@@ -21,17 +21,25 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _FIXTURES_VISION_DIR = _REPO_ROOT / "fixtures" / "vision"
 
 _TRACK_PRIORITY: dict[str, int] = {
-    "web_workflow": 0,
-    "reso_pipeline": 1,
-    "git_workflow": 2,
-    "vision": 3,
-    "agent": 4,
-    "anchor": 5,
-    "structured": 6,
-    "legal": 7,
-    "ruler": 8,
-    "longctx": 9,
-    "perf": 10,
+    "webarena": 0,
+    "web_workflow": 1,
+    "gui_grounding": 2,
+    "image_reading": 3,
+    "terminal_bench": 4,
+    "reso_pipeline": 5,
+    "git_workflow": 6,
+    "anchor": 7,
+    "bfcl": 8,
+    "agentdojo": 9,
+    "vision": 10,
+    "agent": 11,
+    "longbench_v2": 12,
+    "oolong": 13,
+    "structured": 14,
+    "legal": 15,
+    "ruler": 16,
+    "longctx": 17,
+    "perf": 18,
 }
 
 
@@ -63,9 +71,9 @@ def _classify_phase(step: dict[str, Any]) -> str:
         return "Final Summary"
     names = [str(tc.get("name", "")) for tc in tcs]
     cmds = [
-        str((tc.get("arguments") or {}).get("cmd", ""))
+        str((tc.get("arguments") or {}).get("cmd") or (tc.get("arguments") or {}).get("command") or "")
         for tc in tcs
-        if isinstance(tc.get("arguments"), dict) and tc.get("name") == "run_command"
+        if isinstance(tc.get("arguments"), dict) and tc.get("name") in ("run_command", "run_bash")
     ]
     joined = " ".join(cmds).lower()
     if any(n in ("edit_file", "write_file") for n in names):
@@ -117,8 +125,9 @@ def _compact_tool_call(tc: dict[str, Any]) -> dict[str, Any]:
         content = str(args.get("content", ""))
         summary = f"write_file {args.get('path', '')} ({len(content.splitlines())} lines)"
         detail = _trim(content, 900)
-    elif name == "run_command" and isinstance(args, dict):
-        summary = f"$ {_trim(args.get('cmd', ''), 120)}"
+    elif name in ("run_command", "run_bash") and isinstance(args, dict):
+        cmd_txt = args.get("cmd") if name == "run_command" else args.get("command")
+        summary = f"$ {_trim(cmd_txt or '', 120)}"
         if isinstance(out, dict):
             rc = out.get("exit_code") if "exit_code" in out else out.get("returncode")
             stdout = str(out.get("stdout") or "")
@@ -286,7 +295,7 @@ def _build_run_case_payload(
                 initial_image_url = _asset_url_or_data_uri(
                     str(imgs[0]), run_dir=run_dir, slot=slot, embed_assets=embed_assets
                 )
-            if track == "web_workflow":
+            if track in ("web_workflow", "webarena"):
                 steps.append(
                     {
                         "step": 0,
@@ -419,6 +428,13 @@ def _build_run_case_payload(
             "hallucinated_quotes": details.get("hallucinated_quotes", 0),
         }
 
+    trajectory = details.get("trajectory") or []
+    if not trajectory and track == "gui_grounding":
+        dx = details.get("x")
+        dy = details.get("y")
+        if dx is not None and dy is not None:
+            trajectory = [{"x": dx, "y": dy, "hit": bool(details.get("hit"))}]
+
     payload = sanitize_obj(
         {
             "run_id": meta.get("run_id"),
@@ -430,7 +446,7 @@ def _build_run_case_payload(
             "checks_total": checks_total,
             "checks": checks,
             "failure_reasons": details.get("failure_reasons") or [],
-            "trajectory": details.get("trajectory") or [],
+            "trajectory": trajectory,
             "total_s": round(float(tel.get("total_s") or 0.0), 1),
             "ttft_s": round(float(tel.get("ttft_s") or 0.0), 2),
             "initial_image_url": initial_image_url,
@@ -563,6 +579,29 @@ class ReplaySession:
                 slot="a",
                 embed_assets=embed_assets,
             )
+        elif track in ("gui_grounding", "image_reading"):
+            ref_rec = ra or rb
+            ref_dir = self.run_a_dir if ra is not None else self.run_b_dir
+            ref_slot = "a" if ra is not None else "b"
+            if ref_rec is not None and ref_dir is not None:
+                ref_det = ref_rec.get("details") or {}
+                img_rel = str(ref_det.get("image_path") or "")
+                img_url = (
+                    _asset_url_or_data_uri(img_rel, run_dir=ref_dir, slot=ref_slot, embed_assets=embed_assets)
+                    if img_rel
+                    else None
+                )
+                bbox = ref_det.get("bbox_xyxy")
+                img_sz = ref_det.get("img_size")
+                vision_meta = {
+                    "screens": [
+                        {
+                            "url": img_url,
+                            "viewport": img_sz if isinstance(img_sz, list) and len(img_sz) == 2 else None,
+                            "boxes": [bbox] if isinstance(bbox, list) and len(bbox) == 4 else [],
+                        }
+                    ]
+                }
 
         return sanitize_obj(
             {

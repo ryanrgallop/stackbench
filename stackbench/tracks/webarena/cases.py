@@ -441,19 +441,10 @@ class WebArenaVerifiedCase:
         wall_budget = float(ctx.extra.get("wall_timeout_s") if ctx.extra.get("wall_timeout_s") is not None else DEFAULT_WALL_TIMEOUT_S)
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
-        append_transcript_record(
-            t_abs,
-            {
-                "event": "start",
-                "track": self.track,
-                "case_id": self.case_id,
-                "repeat": ctx.repeat,
-                "site": self.site,
-                "task_id": self.task_id,
-                "intent": task.intent,
-                "start_url": start_url,
-            },
-        )
+        run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
+        frame_rel_dir = Path("frames") / f"{self.case_id}_r{ctx.repeat}"
+        frame_abs_dir = run_dir / frame_rel_dir
+        frame_abs_dir.mkdir(parents=True, exist_ok=True)
 
         t0 = time.perf_counter()
         ttfts: list[float] = []
@@ -490,6 +481,25 @@ class WebArenaVerifiedCase:
                     page.goto(start_url, wait_until="domcontentloaded", timeout=30_000)
                     page.wait_for_timeout(800)
 
+                    init_png = _safe_screenshot(page)
+                    init_rel = str(frame_rel_dir / "step_00.png")
+                    (frame_abs_dir / "step_00.png").write_bytes(init_png)
+                    append_transcript_record(
+                        t_abs,
+                        {
+                            "event": "start",
+                            "track": self.track,
+                            "case_id": self.case_id,
+                            "repeat": ctx.repeat,
+                            "site": self.site,
+                            "task_id": self.task_id,
+                            "intent": task.intent,
+                            "objective_prompt": task.intent,
+                            "start_url": start_url,
+                            "image_paths": [init_rel],
+                        },
+                    )
+
                     messages: list[dict[str, Any]] = [
                         {"role": "system", "content": WEBARENA_SYSTEM_PROMPT},
                     ]
@@ -506,7 +516,11 @@ class WebArenaVerifiedCase:
                             completed_cleanly = False
                             break
 
-                        png_bytes = _safe_screenshot(page)
+                        step_t0 = time.perf_counter()
+                        png_bytes = init_png if steps == 1 else _safe_screenshot(page)
+                        frame_name = f"step_{steps:02d}.png"
+                        frame_rel = str(frame_rel_dir / frame_name)
+                        (frame_abs_dir / frame_name).write_bytes(png_bytes)
                         b64_png = base64.b64encode(png_bytes).decode("ascii")
                         try:
                             dom_state = page.evaluate(_DOM_SUMMARY_JS)
@@ -580,21 +594,30 @@ class WebArenaVerifiedCase:
                             ]
                         messages.append(assistant_msg)
 
-                        append_transcript_record(
-                            t_abs,
-                            {
-                                "event": "step",
-                                "step": steps,
-                                "url": dom_state.get("url"),
-                                "assistant_text": resp.content,
-                                "tool_calls": [
-                                    {"name": tc.name, "arguments": tc.arguments}
-                                    for tc in resp.tool_calls
-                                ],
-                            },
-                        )
-
                         if not resp.tool_calls:
+                            append_transcript_record(
+                                t_abs,
+                                {
+                                    "event": "step",
+                                    "step": steps,
+                                    "url": dom_state.get("url"),
+                                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                                    "step_s": round(time.perf_counter() - step_t0, 2),
+                                    "ttft_s": tel.ttft_s,
+                                    "decode_tok_s": tel.decode_tok_s,
+                                    "prompt_tokens": tel.prompt_tokens,
+                                    "completion_tokens": tel.completion_tokens,
+                                    "reasoning_tokens": tel.reasoning_tokens,
+                                    "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                                    "finish_reason": tel.finish_reason,
+                                    "stop_reason": sr,
+                                    "action_summary": "no tool call",
+                                    "reasoning": resp.reasoning,
+                                    "assistant_text": resp.content,
+                                    "tool_calls": [],
+                                    "image_paths": [frame_rel],
+                                },
+                            )
                             last_action_feedback = "No tool called. Call a browser tool or call `done` to submit your final answer."
                             if not clean:
                                 break
@@ -602,9 +625,14 @@ class WebArenaVerifiedCase:
 
                         finished = False
                         feedbacks: list[str] = []
+                        recorded_tcs: list[dict[str, Any]] = []
+                        click_x: float | None = None
+                        click_y: float | None = None
+                        action_parts: list[str] = []
                         for tc in resp.tool_calls:
                             args = tc.arguments if isinstance(tc.arguments, dict) else {}
                             name = tc.name
+                            action_ok = True
                             try:
                                 if name == "done":
                                     agent_response = {
@@ -614,29 +642,36 @@ class WebArenaVerifiedCase:
                                         "error_details": None,
                                     }
                                     fb = "Submitted final response."
+                                    action_parts.append(f"done ({agent_response['task_type']} {agent_response['status']})")
                                     finished = True
                                 elif name == "click":
-                                    px = _to_px(float(args["x"]), VIEWPORT_W)
-                                    py = _to_px(float(args["y"]), VIEWPORT_H)
+                                    click_x = float(args["x"])
+                                    click_y = float(args["y"])
+                                    px = _to_px(click_x, VIEWPORT_W)
+                                    py = _to_px(click_y, VIEWPORT_H)
                                     if args.get("double"):
                                         page.mouse.dblclick(px, py)
                                     else:
                                         page.mouse.click(px, py)
                                     page.wait_for_timeout(600)
                                     fb = f"Clicked ({args['x']}, {args['y']})."
+                                    action_parts.append(f"click ({click_x:.0f}, {click_y:.0f})")
                                 elif name == "type_text":
+                                    txt = str(args.get("text") or "")
                                     if args.get("clear_first"):
                                         page.keyboard.press("Control+A")
                                         page.keyboard.press("Backspace")
-                                    page.keyboard.type(str(args.get("text") or ""), delay=15)
+                                    page.keyboard.type(txt, delay=15)
                                     if args.get("press_enter"):
                                         page.keyboard.press("Enter")
                                         page.wait_for_timeout(700)
                                     fb = "Typed text."
+                                    action_parts.append(f"type {txt[:32]!r}")
                                 elif name == "press_key":
                                     page.keyboard.press(_norm_key(str(args.get("key") or "Enter")))
                                     page.wait_for_timeout(500)
                                     fb = f"Pressed {args.get('key')}."
+                                    action_parts.append(f"key {args.get('key')}")
                                 elif name == "scroll":
                                     px = _to_px(float(args.get("x", 500)), VIEWPORT_W)
                                     py = _to_px(float(args.get("y", 500)), VIEWPORT_H)
@@ -644,9 +679,12 @@ class WebArenaVerifiedCase:
                                     page.mouse.wheel(0, int(args.get("dy", 450)))
                                     page.wait_for_timeout(400)
                                     fb = f"Scrolled dy={args.get('dy', 450)}."
+                                    action_parts.append(f"scroll dy={args.get('dy', 450)}")
                                 elif name == "select_option":
-                                    px = _to_px(float(args["x"]), VIEWPORT_W)
-                                    py = _to_px(float(args["y"]), VIEWPORT_H)
+                                    click_x = float(args["x"])
+                                    click_y = float(args["y"])
+                                    px = _to_px(click_x, VIEWPORT_W)
+                                    py = _to_px(click_y, VIEWPORT_H)
                                     lbl = str(args.get("label") or "")
                                     sel_ok = page.evaluate(
                                         """([px, py, lbl]) => {
@@ -665,7 +703,9 @@ class WebArenaVerifiedCase:
                                         [px, py, lbl],
                                     )
                                     page.wait_for_timeout(500)
+                                    action_ok = bool(sel_ok)
                                     fb = f"select_option({lbl}) -> {'ok' if sel_ok else 'not_found'}"
+                                    action_parts.append(f"select {lbl[:28]!r}")
                                 elif name == "goto":
                                     target_u = str(args.get("url") or "")
                                     if target_u.startswith("/"):
@@ -673,16 +713,29 @@ class WebArenaVerifiedCase:
                                     page.goto(target_u, wait_until="domcontentloaded", timeout=20_000)
                                     page.wait_for_timeout(600)
                                     fb = f"Navigated to {page.url}."
+                                    action_parts.append(f"goto {target_u[:40]}")
                                 elif name == "go_back":
                                     page.go_back(wait_until="domcontentloaded", timeout=15_000)
                                     page.wait_for_timeout(500)
                                     fb = f"Went back to {page.url}."
+                                    action_parts.append("go_back")
                                 else:
+                                    action_ok = False
                                     fb = f"Unknown tool: {name}"
+                                    action_parts.append(f"unknown:{name}")
                             except Exception as exc:
+                                action_ok = False
                                 fb = f"Action error ({name}): {type(exc).__name__}: {str(exc)[:180]}"
+                                action_parts.append(f"error:{name}")
 
                             feedbacks.append(fb)
+                            recorded_tcs.append(
+                                {
+                                    "name": name,
+                                    "arguments": args,
+                                    "output": {"ok": action_ok, "feedback": fb},
+                                }
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
@@ -693,6 +746,32 @@ class WebArenaVerifiedCase:
                             )
                             if finished:
                                 break
+
+                        append_transcript_record(
+                            t_abs,
+                            {
+                                "event": "step",
+                                "step": steps,
+                                "url": dom_state.get("url"),
+                                "elapsed_s": round(time.perf_counter() - t0, 2),
+                                "step_s": round(time.perf_counter() - step_t0, 2),
+                                "ttft_s": tel.ttft_s,
+                                "decode_tok_s": tel.decode_tok_s,
+                                "prompt_tokens": tel.prompt_tokens,
+                                "completion_tokens": tel.completion_tokens,
+                                "reasoning_tokens": tel.reasoning_tokens,
+                                "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                                "finish_reason": tel.finish_reason,
+                                "stop_reason": sr,
+                                "action_summary": " · ".join(action_parts)[:120],
+                                "click_x": click_x,
+                                "click_y": click_y,
+                                "reasoning": resp.reasoning,
+                                "assistant_text": resp.content,
+                                "tool_calls": recorded_tcs,
+                                "image_paths": [frame_rel],
+                            },
+                        )
 
                         last_action_feedback = " | ".join(feedbacks)
                         if finished or not clean:
@@ -776,6 +855,7 @@ class WebArenaVerifiedCase:
                 "site": self.site,
                 "task_id": self.task_id,
                 "intent": task.intent,
+                "objective": task.intent,
                 "agent_response": agent_response,
                 "eval_result": eval_dict,
                 "failure_reasons": failure_reasons,

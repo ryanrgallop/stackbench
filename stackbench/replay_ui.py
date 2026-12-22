@@ -909,7 +909,20 @@ function renderVisionStage(c) {{
 
   const sA = runA && runA.steps[idx];
   const sB = runB && runB.steps[idx];
-  const traceText = (sA && sA.reasoning) || (sB && sB.reasoning) || (sA && sA.assistant_text) || (sB && sB.assistant_text) || 'No thinking trace recorded on this run.';
+  const fmtTrace = (slot, run, st) => {{
+    if (!run) return '';
+    const bits = [];
+    if (st && st.action_summary) bits.push(`Action: ${{st.action_summary}}`);
+    if (st && st.reasoning) bits.push(`[Thinking]\n${{st.reasoning}}`);
+    if (st && st.assistant_text) bits.push(`[Output]\n${{st.assistant_text}}`);
+    const body = bits.join('\n\n') || 'No thinking trace recorded on this run.';
+    const color = slot === 'a' ? 'var(--a)' : 'var(--b)';
+    return `<div class="focus-box" style="margin-top:10px;">
+      <div class="focus-kicker"><span style="color:${{color}}">${{slot.toUpperCase()}} · ${{esc(run.label)}}</span><span>${{st ? (st.reasoning_tokens || 0) + 'r / ' + (st.visible_tokens || 0) + 'v tok' : ''}}</span></div>
+      <div class="prose-trace">${{esc(body)}}</div>
+    </div>`;
+  }};
+  const hasBoxes = Boolean(screens[idx] && screens[idx].boxes && screens[idx].boxes.length);
 
   root.innerHTML = `<div class="stage-grid">
     <div class="card" style="padding:14px;">
@@ -924,19 +937,18 @@ function renderVisionStage(c) {{
           <div class="model-title">Turn ${{idx + 1}} of ${{stepsCount}}</div>
           <div class="model-meta">${{esc(c.case_id)}}</div>
         </div>
-        <label style="font-size:12px;color:var(--muted);cursor:pointer;"><input type="checkbox" id="vGtChk" ${{showGt ? 'checked' : ''}} /> Target box</label>
+        ${{hasBoxes ? `<label style="font-size:12px;color:var(--muted);cursor:pointer;"><input type="checkbox" id="vGtChk" ${{showGt ? 'checked' : ''}} /> Target box</label>` : ''}}
       </div>
       <div class="metrics-line">
         ${{runA ? `<span style="color:var(--a)">A: <strong>${{runA.checks_passed}}/${{runA.checks_total}} ${{runA.status}}</strong> (${{runA.total_s}}s)</span>` : ''}}
         ${{runB ? `<span style="color:var(--b)">B: <strong>${{runB.checks_passed}}/${{runB.checks_total}} ${{runB.status}}</strong> (${{runB.total_s}}s)</span>` : ''}}
       </div>
-      <div class="focus-box">
-        <div class="focus-kicker"><span>Thinking Trace &amp; Output</span><span>Turn ${{idx + 1}}</span></div>
-        <div class="prose-trace">${{esc(traceText)}}</div>
-      </div>
+      ${{fmtTrace('a', runA, sA)}}
+      ${{fmtTrace('b', runB, sB)}}
     </div>
   </div>`;
-  document.getElementById('vGtChk').onchange = e => {{ showGt = e.target.checked; renderVisionStage(c); }};
+  const gtEl = document.getElementById('vGtChk');
+  if (gtEl) gtEl.onchange = e => {{ showGt = e.target.checked; renderVisionStage(c); }};
 }}
 
 function svgLineChart(title, seriesA, seriesB, xKey, yKey, xFmt, yFmt) {{
@@ -996,7 +1008,7 @@ function renderDock() {{
   }}
   dock.classList.remove('hidden');
 
-  if (CURRENT_CASE.track === 'web_workflow') {{
+  if (CURRENT_CASE.track === 'web_workflow' || CURRENT_CASE.track === 'webarena') {{
     const run = (webSlot === 'b' && CURRENT_CASE.b) ? CURRENT_CASE.b : CURRENT_CASE.a;
     const total = Math.max(1, (run && run.steps ? run.steps.length : 1));
     const maxV = total - 1;
@@ -1030,7 +1042,7 @@ function renderDock() {{
     return;
   }}
 
-  if (CURRENT_CASE.track === 'vision') {{
+  if (CURRENT_CASE.track === 'vision' || CURRENT_CASE.track === 'gui_grounding' || CURRENT_CASE.track === 'image_reading') {{
     const screens = (CURRENT_CASE.vision_meta && CURRENT_CASE.vision_meta.screens) || [];
     const n = Math.max(screens.length, (CURRENT_CASE.a && CURRENT_CASE.a.steps.length) || 1);
     dock.innerHTML = Array.from({{ length: n }}, (_, i) =>
@@ -1104,12 +1116,13 @@ function renderCurrentCase() {{
   }}
   document.getElementById('briefText').textContent = c.objective || `Track: ${{c.track}} | Case: ${{c.case_id}}`;
 
-  const showFocus = c.track !== 'perf' && c.track !== 'vision';
+  const isVision = c.track === 'vision' || c.track === 'gui_grounding' || c.track === 'image_reading';
+  const showFocus = c.track !== 'perf' && !isVision;
   document.getElementById('focusSeg').classList.toggle('hidden', !showFocus);
 
   if (c.track === 'perf') renderPerfStage();
-  else if (c.track === 'web_workflow') renderWebWorkflowStage(c);
-  else if (c.track === 'vision') renderVisionStage(c);
+  else if (c.track === 'web_workflow' || c.track === 'webarena') renderWebWorkflowStage(c);
+  else if (isVision) renderVisionStage(c);
   else renderCodingStage(c);
   renderDock();
 }}

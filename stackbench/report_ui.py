@@ -30,14 +30,14 @@ def _step_kind(track: str, step: dict[str, Any]) -> str:
     has_err = bool(step.get("misclick")) or any(not bool(tc.get("ok", True)) for tc in tcs)
     if has_err:
         return "error"
-    if track == "web_workflow":
+    if track in ("web_workflow", "webarena"):
         summary = str(step.get("action_summary") or step.get("phase") or "").lower()
-        if any(k in summary for k in ("export", "download", "place_order", "checkout", "submit")):
+        if any(k in summary for k in ("export", "download", "place_order", "checkout", "submit", "done")):
             return "test"
-        if any(k in summary for k in ("click", "type", "select", "fill", "press")):
+        if any(k in summary for k in ("click", "type", "select", "fill", "press", "goto")):
             return "edit"
         return "read"
-    if track == "agent":
+    if track in ("agent", "agentdojo", "bfcl"):
         names = [str(tc.get("name") or "").lower() for tc in tcs]
         if not names:
             return "summary"

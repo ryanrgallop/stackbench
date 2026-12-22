@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -372,21 +373,61 @@ class GuiGroundingCase:
             failure_reasons.append(f"click_missed_bbox:({x:.1f},{y:.1f})")
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
+        run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
+        frame_rel = f"frames/{self.case_id}_r{ctx.repeat}/screen_00{img_path.suffix.lower() or '.png'}"
+        frame_abs = run_dir / frame_rel
+        frame_abs.parent.mkdir(parents=True, exist_ok=True)
+        if not frame_abs.exists():
+            shutil.copy2(img_path, frame_abs)
+
+        x_norm = (x if coord_space == "norm1000" else (x * 1000.0 / max(1.0, float(w)))) if ok_xy else None
+        y_norm = (y if coord_space == "norm1000" else (y * 1000.0 / max(1.0, float(h)))) if ok_xy else None
+        tel = resp.telemetry
         append_transcript_record(
             t_abs,
             {
-                "event": "turn",
+                "event": "start",
+                "track": self.track,
+                "case_id": self.case_id,
+                "repeat": ctx.repeat,
+                "source": row["source"],
+                "item_id": row["item_id"],
+                "app": row["app"],
+                "objective_prompt": row["instruction"],
+                "image_paths": [frame_rel],
+            },
+        )
+        append_transcript_record(
+            t_abs,
+            {
+                "event": "step",
+                "step": 1,
                 "source": row["source"],
                 "item_id": row["item_id"],
                 "app": row["app"],
                 "instruction": row["instruction"],
                 "coord_space": coord_space,
+                "elapsed_s": round(float(tel.total_s or 0.0), 2),
+                "step_s": round(float(tel.total_s or 0.0), 2),
+                "ttft_s": tel.ttft_s,
+                "decode_tok_s": tel.decode_tok_s,
+                "prompt_tokens": tel.prompt_tokens,
+                "completion_tokens": tel.completion_tokens,
+                "reasoning_tokens": tel.reasoning_tokens,
+                "visible_tokens": max(0, tel.completion_tokens - tel.reasoning_tokens),
+                "finish_reason": tel.finish_reason,
+                "stop_reason": stop_reason,
+                "reasoning": resp.reasoning,
                 "assistant_text": resp.content,
+                "click_x": x_norm,
+                "click_y": y_norm,
                 "x": x if ok_xy else None,
                 "y": y if ok_xy else None,
                 "bbox_xyxy": row["bbox_xyxy"],
                 "img_size": row["img_size"],
                 "hit": hit,
+                "action_summary": f"click ({x_norm:.0f}, {y_norm:.0f}) {'HIT' if hit else 'MISS'}" if x_norm is not None and y_norm is not None else "no coordinates",
+                "image_paths": [frame_rel],
             },
         )
 
@@ -410,10 +451,15 @@ class GuiGroundingCase:
                 "source": row["source"],
                 "item_id": row["item_id"],
                 "app": row["app"],
+                "objective": row["instruction"],
                 "coord_space": coord_space,
                 "x": x if ok_xy else None,
                 "y": y if ok_xy else None,
                 "hit": hit,
+                "bbox_xyxy": row["bbox_xyxy"],
+                "img_size": row["img_size"],
+                "image_path": frame_rel,
+                "trajectory": [{"x": x_norm, "y": y_norm, "hit": hit}] if x_norm is not None and y_norm is not None else [],
                 "failure_reasons": failure_reasons,
                 "attribution": GUI_GROUNDING_ATTRIBUTION,
             },
