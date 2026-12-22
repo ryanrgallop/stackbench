@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from stackbench import TRACK_VERSIONS
+from stackbench.budgets import resolve_track_budget, step_max_tokens
 from stackbench.client import OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.schema import CaseResult
@@ -314,8 +315,12 @@ class BFCLMultiTurnCase:
         messages: list[dict[str, Any]] = [{"role": "system", "content": BFCL_SYSTEM_PROMPT}]
         decoded_turns: list[list[list[str]]] = []
         max_steps_per_turn = int(ctx.extra.get("max_steps") or 30)
+        budget = resolve_track_budget(self.track, ctx.extra)
+        wall_budget = budget.wall_timeout_s
+        max_case_tokens = budget.max_case_tokens
 
         t0 = time.perf_counter()
+        deadline = (t0 + wall_budget) if wall_budget > 0 else None
         ttfts: list[float] = []
         decode_rates: list[float] = []
         total_prompt = 0
@@ -348,6 +353,14 @@ class BFCLMultiTurnCase:
                 turn_step_calls: list[list[str]] = []
                 step_in_turn = 0
                 while True:
+                    if wall_budget > 0 and (time.perf_counter() - t0) >= wall_budget:
+                        stop_reason = "wall_timeout"
+                        completed_cleanly = False
+                        break
+                    if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                        stop_reason = "token_budget_exceeded"
+                        completed_cleanly = False
+                        break
                     step_in_turn += 1
                     total_steps += 1
                     if step_in_turn > max_steps_per_turn:
@@ -360,8 +373,10 @@ class BFCLMultiTurnCase:
                         messages,
                         tools=active_tools if active_tools else None,
                         temperature=ctx.temperature,
+                        max_tokens=step_max_tokens(budget, total_comp),
                         seed=ctx.seed,
                         extra_body=ctx.extra.get("extra_body"),
+                        deadline=deadline,
                     )
                     tel = resp.telemetry
                     if tel.ttft_s is not None:
@@ -482,6 +497,10 @@ class BFCLMultiTurnCase:
 
                     if not clean:
                         break
+                    if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                        stop_reason = "token_budget_exceeded"
+                        completed_cleanly = False
+                        break
 
                 decoded_turns.append(turn_step_calls)
                 if not completed_cleanly:
@@ -507,14 +526,18 @@ class BFCLMultiTurnCase:
             _cleanup_bfcl_globals(mtc.__dict__, run_tag)
             _cleanup_bfcl_globals(mtc.__dict__, eval_tag)
 
+        final_valid = valid and completed_cleanly
         failure_reasons = [] if valid else [str(error_msg or "bfcl_state_or_response_mismatch")]
+        if not completed_cleanly:
+            failure_reasons.append(f"stop_reason:{stop_reason}")
         append_transcript_record(
             t_abs,
             {
                 "event": "grade",
                 "bfcl_id": entry_id,
-                "valid": valid,
+                "valid": final_valid,
                 "completed_cleanly": completed_cleanly,
+                "stop_reason": stop_reason,
                 "failure_reasons": failure_reasons,
             },
         )
@@ -525,10 +548,10 @@ class BFCLMultiTurnCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if valid else "fail",
-            passed=valid and completed_cleanly,
-            score=1.0 if valid else 0.0,
-            checks_passed=1 if valid else 0,
+            status="pass" if final_valid else "fail",
+            passed=final_valid,
+            score=1.0 if final_valid else 0.0,
+            checks_passed=1 if final_valid else 0,
             checks_total=1,
             steps=total_steps,
             stop_reason=stop_reason,

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from stackbench import TRACK_VERSIONS
+from stackbench.budgets import resolve_track_budget, step_max_tokens
 from stackbench.client import InfraError, OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.sandbox import docker_cp_dir_to_container, docker_daemon_reachable
@@ -80,7 +81,7 @@ TB_TOOLS: list[dict[str, Any]] = [
 ]
 
 DEFAULT_MAX_STEPS = 80
-DEFAULT_WALL_TIMEOUT_S = 0.0
+DEFAULT_WALL_TIMEOUT_S = 3_600.0
 MAX_CMD_OUTPUT_CHARS = 48_000
 
 
@@ -262,7 +263,9 @@ class TerminalBenchCase:
 
         instruction = instr_path.read_text(encoding="utf-8")
         max_steps = int(ctx.extra.get("max_steps") or DEFAULT_MAX_STEPS)
-        wall_budget = float(ctx.extra.get("wall_timeout_s") if ctx.extra.get("wall_timeout_s") is not None else DEFAULT_WALL_TIMEOUT_S)
+        budget = resolve_track_budget(self.track, ctx.extra)
+        wall_budget = budget.wall_timeout_s
+        max_case_tokens = budget.max_case_tokens
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         append_transcript_record(
@@ -324,6 +327,7 @@ class TerminalBenchCase:
         ]
 
         t0 = time.perf_counter()
+        deadline = (t0 + wall_budget) if wall_budget > 0 else None
         ttfts: list[float] = []
         decode_rates: list[float] = []
         total_prompt = 0
@@ -341,8 +345,12 @@ class TerminalBenchCase:
 
         try:
             while True:
-                if wall_budget > 0 and (time.perf_counter() - t0) > wall_budget:
+                if wall_budget > 0 and (time.perf_counter() - t0) >= wall_budget:
                     stop_reason = "wall_timeout"
+                    completed_cleanly = False
+                    break
+                if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                    stop_reason = "token_budget_exceeded"
                     completed_cleanly = False
                     break
                 steps += 1
@@ -364,8 +372,10 @@ class TerminalBenchCase:
                     messages,
                     tools=TB_TOOLS,
                     temperature=ctx.temperature,
+                    max_tokens=step_max_tokens(budget, total_comp),
                     seed=ctx.seed,
                     extra_body=ctx.extra.get("extra_body"),
+                    deadline=deadline,
                 )
                 tel = resp.telemetry
                 if tel.ttft_s is not None:
@@ -501,9 +511,13 @@ class TerminalBenchCase:
                 )
                 if not clean:
                     break
+                if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                    stop_reason = "token_budget_exceeded"
+                    completed_cleanly = False
+                    break
 
             # Copy hidden tests into /tests inside the container and execute test.sh.
-            if tests_dir.is_dir():
+            if completed_cleanly and tests_dir.is_dir():
                 docker_cp_dir_to_container(tests_dir, cid, "/tests")
                 try:
                     vproc = subprocess.run(
@@ -543,6 +557,8 @@ class TerminalBenchCase:
             subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
 
         total_wall = time.perf_counter() - t0
+        final_passed = passed and completed_cleanly
+        final_score = score if final_passed else 0.0
         failure_reasons = [] if passed else [f"verifier_failed:rc={verify_details.get('test_returncode')}"]
         if not completed_cleanly:
             failure_reasons.append(f"stop_reason:{stop_reason}")
@@ -552,8 +568,8 @@ class TerminalBenchCase:
             {
                 "event": "grade",
                 "slug": self.slug,
-                "passed": passed,
-                "score": score,
+                "passed": final_passed,
+                "score": final_score,
                 "completed_cleanly": completed_cleanly,
                 "stop_reason": stop_reason,
                 "failure_reasons": failure_reasons,
@@ -566,10 +582,10 @@ class TerminalBenchCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if passed else "fail",
-            passed=passed and completed_cleanly,
-            score=score,
-            checks_passed=1 if passed else 0,
+            status="pass" if final_passed else "fail",
+            passed=final_passed,
+            score=final_score,
+            checks_passed=1 if final_passed else 0,
             checks_total=1,
             steps=steps,
             stop_reason=stop_reason,

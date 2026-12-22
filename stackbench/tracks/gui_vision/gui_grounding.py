@@ -6,11 +6,13 @@ import os
 import re
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from stackbench import TRACK_VERSIONS
+from stackbench.budgets import resolve_track_budget
 from stackbench.client import OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.schema import CaseResult
@@ -356,21 +358,27 @@ class GuiGroundingCase:
             },
         ]
 
+        budget = resolve_track_budget(self.track, ctx.extra)
+        deadline = (time.perf_counter() + budget.wall_timeout_s) if budget.wall_timeout_s > 0 else None
         resp = client.chat(
             messages,
             temperature=ctx.temperature,
             seed=ctx.seed,
-            max_tokens=32_768,
+            max_tokens=budget.max_turn_tokens or None,
             extra_body=ctx.extra.get("extra_body"),
+            deadline=deadline,
         )
         stop_reason, clean = classify_response_stop_reason(resp)
         ok_xy, x, y = extract_click_xy(resp.content)
         hit = ok_xy and point_in_bbox(x, y, row["bbox_xyxy"], row["img_size"], coord_space=coord_space)
+        final_hit = hit and clean
         failure_reasons = []
         if not ok_xy:
             failure_reasons.append("missing_click_coordinates")
         elif not hit:
             failure_reasons.append(f"click_missed_bbox:({x:.1f},{y:.1f})")
+        if not clean:
+            failure_reasons.append(f"stop_reason:{stop_reason}")
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
@@ -437,10 +445,10 @@ class GuiGroundingCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if hit else "fail",
-            passed=hit and clean,
-            score=1.0 if hit else 0.0,
-            checks_passed=1 if hit else 0,
+            status="pass" if final_hit else "fail",
+            passed=final_hit,
+            score=1.0 if final_hit else 0.0,
+            checks_passed=1 if final_hit else 0,
             checks_total=1,
             steps=1,
             stop_reason=stop_reason,

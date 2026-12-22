@@ -18,7 +18,8 @@ from typing import Any
 
 from stackbench import TRACK_VERSIONS
 from stackbench.agents.code_loop import run_code_loop
-from stackbench.client import InfraError, OpenAICompatClient
+from stackbench.budgets import TrackBudget, resolve_track_budget, step_max_tokens
+from stackbench.client import InfraError, OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.sandbox import (
     DEFAULT_SANDBOX_IMAGE,
@@ -541,6 +542,7 @@ def run_polyglot_exercise(
     transcript_lock: threading.Lock | None = None,
     repeat: int = 0,
     case_id: str = "aider_polyglot",
+    budget: TrackBudget | None = None,
 ) -> PolyglotExerciseOutcome:
     with tempfile.TemporaryDirectory(prefix=f"polyglot_{language}_{slug}_") as tmp_root:
         ws = Path(tmp_root) / slug
@@ -592,8 +594,23 @@ def run_polyglot_exercise(
         ttfts: list[float] = []
         decode_rates: list[float] = []
 
+        ex_budget = budget or resolve_track_budget("anchor")
+        ex_t0 = time.perf_counter()
+        ex_deadline = (ex_t0 + ex_budget.wall_timeout_s) if ex_budget.wall_timeout_s > 0 else None
+
         for turn in (1, 2):
-            resp = client.chat(messages, temperature=temperature, seed=seed, extra_body=extra_body)
+            if ex_deadline is not None and time.perf_counter() >= ex_deadline:
+                break
+            if ex_budget.max_case_tokens > 0 and comp_tok >= ex_budget.max_case_tokens:
+                break
+            resp = client.chat(
+                messages,
+                temperature=temperature,
+                max_tokens=step_max_tokens(ex_budget, comp_tok),
+                seed=seed,
+                extra_body=extra_body,
+                deadline=ex_deadline,
+            )
             tel = resp.telemetry
             prompt_tok += tel.prompt_tokens
             comp_tok += tel.completion_tokens
@@ -603,14 +620,17 @@ def run_polyglot_exercise(
             if tel.decode_tok_s is not None:
                 decode_rates.append(tel.decode_tok_s)
 
+            sr, clean = classify_response_stop_reason(resp)
             messages.append({"role": "assistant", "content": resp.content or "(no output)"})
             blocks = parse_search_replace_blocks(resp.content)
             att, errs, err_msgs = apply_search_replace_blocks(ws, blocks)
             edit_attempts += att
             edit_errors += errs
 
-            passed, test_out = run_language_tests(
-                ws, language, timeout_s=test_timeout_s, sandbox_mode=sandbox_mode
+            passed, test_out = (
+                run_language_tests(ws, language, timeout_s=test_timeout_s, sandbox_mode=sandbox_mode)
+                if clean
+                else (False, f"aborted:{sr}")
             )
             step_rec = {
                 "event": "step",
@@ -623,6 +643,7 @@ def run_polyglot_exercise(
                 "assistant_text": resp.content,
                 "reasoning": resp.reasoning,
                 "finish_reason": tel.finish_reason,
+                "stop_reason": sr,
                 "edit_attempts": att,
                 "edit_errors": errs,
                 "edit_error_msgs": err_msgs,
@@ -635,7 +656,7 @@ def run_polyglot_exercise(
                     append_transcript_record(transcript_path, step_rec)
             else:
                 append_transcript_record(transcript_path, step_rec)
-            if passed:
+            if passed and clean:
                 return PolyglotExerciseOutcome(
                     language=language,
                     slug=slug,
@@ -649,6 +670,8 @@ def run_polyglot_exercise(
                     ttfts=ttfts,
                     decode_rates=decode_rates,
                 )
+            if not clean:
+                break
 
             if turn == 1:
                 err_note = f"\nEdit apply errors: {err_msgs}\n" if err_msgs else ""
@@ -837,6 +860,7 @@ class AiderPolyglotAnchorCase:
         tx_lock = threading.Lock()
         max_workers = max(1, min(int(ctx.extra.get("workers") or 1), len(exercises)))
         sandbox_mode = str(ctx.extra.get("sandbox", "auto"))
+        ex_budget = resolve_track_budget(self.track, ctx.extra)
 
         def _run_ex(item: tuple[str, str, Path]) -> PolyglotExerciseOutcome:
             lang, slug, ex_dir = item
@@ -853,6 +877,7 @@ class AiderPolyglotAnchorCase:
                 transcript_lock=tx_lock,
                 repeat=ctx.repeat,
                 case_id=self.case_id,
+                budget=ex_budget,
             )
 
         try:

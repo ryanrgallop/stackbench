@@ -5,6 +5,15 @@ import math
 from pathlib import Path
 from typing import Any
 
+from stackbench.agents.chat_loop import run_chat_loop
+from stackbench.budgets import (
+    V04_TRACK_BUDGETS,
+    TrackBudget,
+    apply_budgets_to_run_dir,
+    resolve_track_budget,
+    step_max_tokens,
+)
+from stackbench.client import OpenAICompatClient, ToolCall
 from stackbench.packs import RunContext
 from stackbench.schema import StepTelemetry
 from stackbench.stats import summarize_records
@@ -297,3 +306,155 @@ def test_v04_pillars_summarize_with_wilson_ci() -> None:
     for p in s["pillars"].values():
         lo, hi = p["wilson_ci_95"]
         assert 0.0 <= lo <= hi <= 100.0
+
+
+def test_budget_resolution_and_live_enforcement() -> None:
+    tb = resolve_track_budget("terminal_bench")
+    assert tb == TrackBudget(max_turn_tokens=16_384, max_case_tokens=250_000, wall_timeout_s=3_600.0)
+    assert step_max_tokens(tb, 245_000) == 5_000
+    assert step_max_tokens(tb, 0) == 16_384
+
+    overridden = resolve_track_budget(
+        "terminal_bench",
+        {"wall_timeout_s": 0, "max_turn_tokens": 8192, "max_case_tokens": 50_000},
+    )
+    assert overridden == TrackBudget(max_turn_tokens=8192, max_case_tokens=50_000, wall_timeout_s=0.0)
+
+    # Expired deadline returns clean wall_timeout without network call.
+    client = OpenAICompatClient(base_url="http://127.0.0.1:9/v1", model="dummy")
+    timed_out = client.chat([{"role": "user", "content": "hi"}], deadline=0.0)
+    assert timed_out.telemetry.finish_reason == "wall_timeout"
+
+    # run_chat_loop enforces max_case_tokens across tool steps.
+    class _ToolLoopClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+            self.calls += 1
+            resp = _StubResp("", finish_reason="tool_calls")
+            resp.tool_calls = [ToolCall(id=f"c{self.calls}", name="noop", arguments_raw="{}", arguments={})]
+            resp.telemetry.completion_tokens = 600
+            return resp
+
+    tc = _ToolLoopClient()
+    tx = run_chat_loop(
+        client=tc,  # type: ignore[arg-type]
+        system_prompt="sys",
+        user_turns=["go"],
+        tools=[{"type": "function", "function": {"name": "noop", "parameters": {"type": "object"}}}],
+        tool_executor=lambda _n, _a: {"ok": True},
+        max_steps_per_turn=10,
+        max_case_tokens=1000,
+        max_tokens=16_384,
+    )
+    assert tx.stop_reason == "token_budget_exceeded"
+    assert tx.completed_cleanly is False
+    assert tc.calls == 2
+
+
+def test_apply_budgets_retrospective_and_idempotent(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    tx_dir = run_dir / "transcripts"
+    tx_dir.mkdir(parents=True)
+
+    # 1. Terminal-Bench case that passed after 4000s (>3600s)
+    # 2. Terminal-Bench case with a single 20k-token turn (>16384)
+    # 3. Terminal-Bench clean pass within budget
+    # 4. Anchor case with 2 exercises: one over 16384/turn, one clean
+    (tx_dir / "tb_turn.jsonl").write_text(
+        json.dumps({"event": "step", "step": 1, "completion_tokens": 20_000}) + "\n",
+        encoding="utf-8",
+    )
+    (tx_dir / "anchor.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "step", "exercise": "python/a", "turn": 1, "tests_passed": True, "telemetry": {"completion_tokens": 20_000, "total_s": 100.0}}),
+                json.dumps({"event": "step", "exercise": "go/b", "turn": 1, "tests_passed": True, "telemetry": {"completion_tokens": 2_000, "total_s": 30.0}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    records = [
+        {
+            "track": "terminal_bench",
+            "case_id": "tb2_slow",
+            "status": "pass",
+            "passed": True,
+            "score": 1.0,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "completed_cleanly": True,
+            "stop_reason": "completed",
+            "telemetry": {"total_s": 4000.0, "completion_tokens": 50_000},
+            "details": {"failure_reasons": []},
+        },
+        {
+            "track": "terminal_bench",
+            "case_id": "tb2_big_turn",
+            "status": "pass",
+            "passed": True,
+            "score": 1.0,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "completed_cleanly": True,
+            "stop_reason": "completed",
+            "transcript_path": "transcripts/tb_turn.jsonl",
+            "telemetry": {"total_s": 600.0, "completion_tokens": 25_000},
+            "details": {"failure_reasons": []},
+        },
+        {
+            "track": "terminal_bench",
+            "case_id": "tb2_ok",
+            "status": "pass",
+            "passed": True,
+            "score": 1.0,
+            "checks_passed": 1,
+            "checks_total": 1,
+            "completed_cleanly": True,
+            "stop_reason": "completed",
+            "telemetry": {"total_s": 300.0, "completion_tokens": 10_000},
+            "details": {"failure_reasons": []},
+        },
+        {
+            "track": "anchor",
+            "case_id": "aider_polyglot_hard60",
+            "status": "pass",
+            "passed": True,
+            "score": 1.0,
+            "checks_passed": 2,
+            "checks_total": 2,
+            "completed_cleanly": True,
+            "stop_reason": "completed",
+            "transcript_path": "transcripts/anchor.jsonl",
+            "telemetry": {"total_s": 130.0, "completion_tokens": 22_000},
+            "details": {
+                "passed_turn1": 2,
+                "passed_turn2": 0,
+                "per_language": {"python": {"passed": 1, "total": 1}, "go": {"passed": 1, "total": 1}},
+                "failed_exercises": [],
+            },
+        },
+    ]
+    (run_dir / "results.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    res = apply_budgets_to_run_dir(run_dir, budgets=V04_TRACK_BUDGETS)
+    assert res["changed"] is True
+    assert res["flipped_count"] == 3
+
+    updated = {r["case_id"]: r for r in (json.loads(ln) for ln in (run_dir / "results.jsonl").read_text().splitlines())}
+    assert updated["tb2_slow"]["passed"] is False and updated["tb2_slow"]["checks_passed"] == 0
+    assert updated["tb2_slow"]["stop_reason"] == "wall_timeout"
+    assert updated["tb2_slow"]["details"]["pre_budget_verdict"]["passed"] is True
+    assert updated["tb2_big_turn"]["passed"] is False and updated["tb2_big_turn"]["stop_reason"] == "truncated_length"
+    assert updated["tb2_ok"]["passed"] is True and updated["tb2_ok"]["checks_passed"] == 1
+    assert updated["aider_polyglot_hard60"]["checks_passed"] == 1
+    assert updated["aider_polyglot_hard60"]["details"]["per_language"]["python"]["passed"] == 0
+    assert updated["aider_polyglot_hard60"]["details"]["failed_exercises"] == ["python/a"]
+
+    # Idempotent on second run
+    res2 = apply_budgets_to_run_dir(run_dir, budgets=V04_TRACK_BUDGETS)
+    assert res2["changed"] is False
+    assert res2["flipped_count"] == 0

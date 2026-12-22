@@ -71,6 +71,7 @@ def run_chat_loop(
     tool_executor: ToolExecutor | None = None,
     max_steps_per_turn: int = 12,
     wall_timeout_s: float = 0.0,
+    max_case_tokens: int = 0,
     temperature: float | None = None,
     max_tokens: int | None = None,
     seed: int | None = None,
@@ -82,6 +83,7 @@ def run_chat_loop(
 
     transcript = ChatTranscript(initial_message_count=len(initial_messages or []))
     t0 = time.perf_counter()
+    deadline = (t0 + wall_timeout_s) if wall_timeout_s > 0 else None
     ttfts: list[float] = []
     decode_rates: list[float] = []
     prompt_tokens = 0
@@ -100,6 +102,9 @@ def run_chat_loop(
             if wall_timeout_s > 0 and time.perf_counter() - t0 >= wall_timeout_s:
                 transcript.stop_reason = "wall_timeout"
                 break
+            if max_case_tokens > 0 and completion_tokens >= max_case_tokens:
+                transcript.stop_reason = "token_budget_exceeded"
+                break
             if turn_steps >= max_steps_per_turn:
                 transcript.stop_reason = "step_budget_exceeded"
                 break
@@ -107,14 +112,19 @@ def run_chat_loop(
             turn_steps += 1
             transcript.steps += 1
             step_t0 = time.perf_counter()
+            step_cap = max_tokens
+            if max_case_tokens > 0:
+                rem_tok = max(1, max_case_tokens - completion_tokens)
+                step_cap = min(step_cap, rem_tok) if step_cap is not None else rem_tok
             try:
                 resp = client.chat(
                     messages,
                     tools=tools,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=step_cap,
                     seed=seed,
                     extra_body=extra_body,
+                    deadline=deadline,
                 )
             except InfraError as exc:
                 transcript.stop_reason = "infra_error"
@@ -221,6 +231,33 @@ def run_chat_loop(
                     continue
                 break
 
+            fr_tool = (tel.finish_reason or "").strip().lower()
+            if fr_tool in {"wall_timeout", "stream_eof_incomplete", "length"}:
+                transcript.stop_reason = (
+                    "truncated_length" if fr_tool == "length" else fr_tool
+                )
+                transcript.step_logs.append(
+                    {
+                        "turn": turn_idx,
+                        "step": transcript.steps,
+                        "user_prompt": user_text if turn_steps == 1 else None,
+                        "assistant_text": resp.content,
+                        "reasoning": resp.reasoning,
+                        "finish_reason": tel.finish_reason,
+                        "tool_calls": [],
+                        "step_s": round(time.perf_counter() - step_t0, 3),
+                        "elapsed_s": round(time.perf_counter() - t0, 3),
+                        "ttft_s": tel.ttft_s,
+                        "decode_tok_s": tel.decode_tok_s,
+                        "prompt_tokens": tel.prompt_tokens,
+                        "completion_tokens": tel.completion_tokens,
+                        "reasoning_tokens": tel.reasoning_tokens,
+                        "visible_tokens": tel.visible_tokens,
+                        "stop_reason": transcript.stop_reason,
+                    }
+                )
+                break
+
             consecutive_empty_turns = 0
 
             step_tool_logs: list[dict[str, Any]] = []
@@ -277,6 +314,9 @@ def run_chat_loop(
                     "stop_reason": None,
                 }
             )
+            if max_case_tokens > 0 and completion_tokens >= max_case_tokens:
+                transcript.stop_reason = "token_budget_exceeded"
+                break
 
         transcript.turns.append(turn_rec)
         if transcript.stop_reason != "completed":

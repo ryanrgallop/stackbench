@@ -11,6 +11,7 @@ from typing import Any
 
 from stackbench import TRACK_VERSIONS
 from stackbench.agents.chat_loop import run_chat_loop
+from stackbench.budgets import resolve_track_budget
 from stackbench.client import InfraError, OpenAICompatClient
 from stackbench.packs import RunContext
 from stackbench.schema import CaseResult
@@ -31,7 +32,7 @@ OOLONG_SHARD_CANDIDATES: tuple[str, ...] = (
 
 OOLONG_V04_COUNT = 40
 OOLONG_SMOKE_COUNT = 8
-DEFAULT_MAX_TOKENS: int | None = 32_768
+DEFAULT_MAX_TOKENS: int | None = 24_576
 
 OOLONG_SYSTEM_PROMPT = (
     "You are a precise data-aggregation analyst. Carefully inspect every entry in the provided "
@@ -320,6 +321,7 @@ class OolongCase:
             f"Question: {row['question']}\n\n"
             'Return strict JSON only: {"answer": "<exact answer>"}.'
         )
+        budget = resolve_track_budget(self.track, ctx.extra)
         try:
             transcript = run_chat_loop(
                 client=client,
@@ -327,7 +329,9 @@ class OolongCase:
                 user_turns=[prompt],
                 temperature=ctx.temperature,
                 seed=ctx.seed,
-                max_tokens=DEFAULT_MAX_TOKENS,
+                max_tokens=budget.max_turn_tokens or None,
+                wall_timeout_s=budget.wall_timeout_s,
+                max_case_tokens=budget.max_case_tokens,
                 extra_body=ctx.extra.get("extra_body"),
                 max_steps_per_turn=1,
             )
@@ -390,7 +394,11 @@ class OolongCase:
         ok, partial_score, got = grade_oolong_answer(
             transcript.final_text, expected, str(row.get("answer_type") or "")
         )
+        final_ok = ok and transcript.completed_cleanly
+        final_score = partial_score if transcript.completed_cleanly else 0.0
         failure_reasons = [] if ok else [f"wrong_answer:got={got!r},expected={expected!r}"]
+        if not transcript.completed_cleanly:
+            failure_reasons.append(f"stop_reason:{transcript.stop_reason}")
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         write_chat_transcript(
@@ -401,7 +409,7 @@ class OolongCase:
             system_prompt=OOLONG_SYSTEM_PROMPT,
             user_turns=[f"[OOLONG item {row.get('id')}] {row['question']}"],
             transcript=transcript,
-            passed=ok and transcript.completed_cleanly,
+            passed=final_ok,
             failure_reasons=failure_reasons,
             extra_meta={
                 "item_id": row.get("id"),
@@ -410,7 +418,7 @@ class OolongCase:
                 "task": row.get("task"),
                 "expected": expected,
                 "got": got,
-                "oolong_score": partial_score,
+                "oolong_score": final_score,
                 "attribution": OOLONG_ATTRIBUTION,
             },
         )
@@ -421,10 +429,10 @@ class OolongCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if ok else "fail",
-            passed=ok and transcript.completed_cleanly,
-            score=partial_score,
-            checks_passed=1 if ok else 0,
+            status="pass" if final_ok else "fail",
+            passed=final_ok,
+            score=final_score,
+            checks_passed=1 if final_ok else 0,
             checks_total=1,
             steps=transcript.steps,
             stop_reason=transcript.stop_reason,

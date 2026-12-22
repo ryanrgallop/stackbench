@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from stackbench import TRACK_VERSIONS
+from stackbench.budgets import resolve_track_budget, step_max_tokens
 from stackbench.client import InfraError, OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.sandbox import docker_daemon_reachable
@@ -28,7 +29,7 @@ WEBARENA_ATTRIBUTION = (
 VIEWPORT_W = 1440
 VIEWPORT_H = 900
 DEFAULT_MAX_STEPS = 50
-DEFAULT_WALL_TIMEOUT_S = 0.0
+DEFAULT_WALL_TIMEOUT_S = 2_700.0
 
 # Pinned 16-task v0.4 slice from WebArena-Verified Hard:
 # 10 shopping (4 RETRIEVE, 4 NAVIGATE, 2 MUTATE) + 6 shopping_admin (2 RETRIEVE, 2 NAVIGATE, 2 MUTATE).
@@ -438,7 +439,9 @@ class WebArenaVerifiedCase:
         hint_task_type = str(getattr(getattr(expected_eval, "expected", None), "task_type", "RETRIEVE"))
 
         max_steps = int(ctx.extra.get("max_steps") or DEFAULT_MAX_STEPS)
-        wall_budget = float(ctx.extra.get("wall_timeout_s") if ctx.extra.get("wall_timeout_s") is not None else DEFAULT_WALL_TIMEOUT_S)
+        budget = resolve_track_budget(self.track, ctx.extra)
+        wall_budget = budget.wall_timeout_s
+        max_case_tokens = budget.max_case_tokens
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
@@ -447,6 +450,7 @@ class WebArenaVerifiedCase:
         frame_abs_dir.mkdir(parents=True, exist_ok=True)
 
         t0 = time.perf_counter()
+        deadline = (t0 + wall_budget) if wall_budget > 0 else None
         ttfts: list[float] = []
         decode_rates: list[float] = []
         total_prompt = 0
@@ -506,8 +510,12 @@ class WebArenaVerifiedCase:
                     last_action_feedback = "Initial page loaded."
 
                     while True:
-                        if wall_budget > 0 and (time.perf_counter() - t0) > wall_budget:
+                        if wall_budget > 0 and (time.perf_counter() - t0) >= wall_budget:
                             stop_reason = "wall_timeout"
+                            completed_cleanly = False
+                            break
+                        if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                            stop_reason = "token_budget_exceeded"
                             completed_cleanly = False
                             break
                         steps += 1
@@ -562,8 +570,10 @@ class WebArenaVerifiedCase:
                             messages,
                             tools=WEBARENA_TOOLS,
                             temperature=ctx.temperature,
+                            max_tokens=step_max_tokens(budget, total_comp),
                             seed=ctx.seed,
                             extra_body=ctx.extra.get("extra_body"),
+                            deadline=deadline,
                         )
                         tel = resp.telemetry
                         if tel.ttft_s is not None:
@@ -776,6 +786,10 @@ class WebArenaVerifiedCase:
                         last_action_feedback = " | ".join(feedbacks)
                         if finished or not clean:
                             break
+                        if max_case_tokens > 0 and total_comp >= max_case_tokens:
+                            stop_reason = "token_budget_exceeded"
+                            completed_cleanly = False
+                            break
                 except InfraError:
                     context.close()
                     browser.close()
@@ -807,6 +821,8 @@ class WebArenaVerifiedCase:
                 eval_dict = {"eval_error": f"{type(exc).__name__}: {exc}"}
 
         total_wall = time.perf_counter() - t0
+        final_passed = passed and completed_cleanly
+        final_score = round(score, 4) if final_passed else 0.0
         failure_reasons = [] if passed else [str(eval_dict.get("eval_error") or "webarena_eval_failed")]
         if not completed_cleanly:
             failure_reasons.append(f"stop_reason:{stop_reason}")
@@ -817,8 +833,8 @@ class WebArenaVerifiedCase:
                 "event": "grade",
                 "task_id": self.task_id,
                 "site": self.site,
-                "passed": passed,
-                "score": score,
+                "passed": final_passed,
+                "score": final_score,
                 "agent_response": agent_response,
                 "eval_result": eval_dict,
             },
@@ -830,10 +846,10 @@ class WebArenaVerifiedCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if passed else "fail",
-            passed=passed and completed_cleanly,
-            score=round(score, 4),
-            checks_passed=1 if passed else 0,
+            status="pass" if final_passed else "fail",
+            passed=final_passed,
+            score=final_score,
+            checks_passed=1 if final_passed else 0,
             checks_total=1,
             steps=steps,
             stop_reason=stop_reason,

@@ -10,6 +10,7 @@ from typing import Any
 
 from stackbench import TRACK_VERSIONS
 from stackbench.agents.chat_loop import run_chat_loop
+from stackbench.budgets import resolve_track_budget
 from stackbench.client import InfraError, OpenAICompatClient
 from stackbench.packs import RunContext
 from stackbench.schema import CaseResult
@@ -23,7 +24,7 @@ LONGBENCH_V2_ATTRIBUTION = (
 )
 
 MAX_ESTIMATED_TOKENS = 180_000
-DEFAULT_MAX_TOKENS: int | None = 32_768
+DEFAULT_MAX_TOKENS: int | None = 24_576
 
 LONGBENCH_V2_SYSTEM_PROMPT = (
     "You are an expert document and code analyst. Read the provided context carefully and "
@@ -299,6 +300,7 @@ class LongBenchV2Case:
             'Return strict JSON only: {"answer": "A" | "B" | "C" | "D"}.'
         )
 
+        budget = resolve_track_budget(self.track, ctx.extra)
         try:
             transcript = run_chat_loop(
                 client=client,
@@ -306,7 +308,9 @@ class LongBenchV2Case:
                 user_turns=[prompt],
                 temperature=ctx.temperature,
                 seed=ctx.seed,
-                max_tokens=DEFAULT_MAX_TOKENS,
+                max_tokens=budget.max_turn_tokens or None,
+                wall_timeout_s=budget.wall_timeout_s,
+                max_case_tokens=budget.max_case_tokens,
                 extra_body=ctx.extra.get("extra_body"),
                 max_steps_per_turn=1,
             )
@@ -368,7 +372,10 @@ class LongBenchV2Case:
         expected = str(row.get("answer") or "").strip().upper()
         got = extract_choice_letter(transcript.final_text)
         ok = got == expected
+        final_ok = ok and transcript.completed_cleanly
         failure_reasons = [] if ok else [f"wrong_choice:got={got!r},expected={expected!r}"]
+        if not transcript.completed_cleanly:
+            failure_reasons.append(f"stop_reason:{transcript.stop_reason}")
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         write_chat_transcript(
@@ -379,7 +386,7 @@ class LongBenchV2Case:
             system_prompt=LONGBENCH_V2_SYSTEM_PROMPT,
             user_turns=[f"[LongBench-v2 item {row.get('_id')}] {row['question']}"],
             transcript=transcript,
-            passed=ok and transcript.completed_cleanly,
+            passed=final_ok,
             failure_reasons=failure_reasons,
             extra_meta={
                 "item_id": row.get("_id"),
@@ -399,10 +406,10 @@ class LongBenchV2Case:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if ok else "fail",
-            passed=ok and transcript.completed_cleanly,
-            score=1.0 if ok else 0.0,
-            checks_passed=1 if ok else 0,
+            status="pass" if final_ok else "fail",
+            passed=final_ok,
+            score=1.0 if final_ok else 0.0,
+            checks_passed=1 if final_ok else 0,
             checks_total=1,
             steps=transcript.steps,
             stop_reason=transcript.stop_reason,

@@ -6,11 +6,13 @@ import os
 import re
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from stackbench import TRACK_VERSIONS
+from stackbench.budgets import resolve_track_budget
 from stackbench.client import OpenAICompatClient, classify_response_stop_reason
 from stackbench.packs import RunContext
 from stackbench.schema import CaseResult
@@ -342,12 +344,15 @@ class ChartQAProCase:
             },
         ]
 
+        budget = resolve_track_budget(self.track, ctx.extra)
+        deadline = (time.perf_counter() + budget.wall_timeout_s) if budget.wall_timeout_s > 0 else None
         resp = client.chat(
             messages,
             temperature=ctx.temperature,
             seed=ctx.seed,
-            max_tokens=32_768,
+            max_tokens=budget.max_turn_tokens or None,
             extra_body=ctx.extra.get("extra_body"),
+            deadline=deadline,
         )
         stop_reason, clean = classify_response_stop_reason(resp)
         ok, got = grade_chartqapro_answer(
@@ -356,7 +361,10 @@ class ChartQAProCase:
             str(row["question_type"]),
             str(row["question"]),
         )
+        final_ok = ok and clean
         failure_reasons = [] if ok else [f"wrong_answer:got={got!r},expected={row['answer']!r}"]
+        if not clean:
+            failure_reasons.append(f"stop_reason:{stop_reason}")
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)
         run_dir = Path(str(ctx.extra.get("run_dir") or t_abs.parent.parent))
@@ -414,10 +422,10 @@ class ChartQAProCase:
             case_id=self.case_id,
             repeat=ctx.repeat,
             seed=ctx.seed,
-            status="pass" if ok else "fail",
-            passed=ok and clean,
-            score=1.0 if ok else 0.0,
-            checks_passed=1 if ok else 0,
+            status="pass" if final_ok else "fail",
+            passed=final_ok,
+            score=1.0 if final_ok else 0.0,
+            checks_passed=1 if final_ok else 0,
             checks_total=1,
             steps=1,
             stop_reason=stop_reason,

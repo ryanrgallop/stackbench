@@ -19,6 +19,21 @@ All quality graders are deterministic code or hidden `pytest` acceptance suites 
 - `image_reading`: 30 pinned dense chart/table/infographic reading tasks from ChartQAPro (`ahmed-masry/ChartQAPro`, MIT — 8 in `v04-smoke`), graded with 5% relaxed numeric tolerance and abstention checks.
 - `oolong` *(opt-in via `--track oolong`, excluded from default `v04`)*: 40 pinned synthetic full-context counting tasks from OOLONG-synth (`oolongbench/oolong-synth`, MIT).
 
+### v0.4 Usability Budgets
+
+Every v0.4 quality track enforces default per-turn token caps, cumulative per-case output token caps, and wall-clock timeouts (override via `--max-turn-tokens`, `--max-case-tokens`, `--wall-timeout-s`; `0` disables):
+
+| Track | Per-turn tokens | Per-case output tokens | Wall timeout |
+|---|---:|---:|---:|
+| `terminal_bench` | 16,384 | 250,000 | 60 min |
+| `webarena` | 16,384 | 40,000 | 45 min |
+| `bfcl` / `agentdojo` | 16,384 | 30,000 | 30 min |
+| `anchor` (per exercise) | 16,384 | 32,768 | 20 min |
+| `longbench_v2` / `oolong` | 24,576 | 24,576 | 45 min |
+| `gui_grounding` / `image_reading` | 16,384 | 16,384 | 15 min |
+
+Cases hitting a token or wall-clock cap fail cleanly (`checks_passed = 0`). Use `stackbench apply-budgets <run_dir>... [--dry-run]` to enforce the same budgets retrospectively on prior runs (preserving original verdicts in `details.pre_budget_verdict`).
+
 ### Legacy v0.3 Tracks (`--profile fast` / `--profile full` / `--track ...`)
 
 - `reso_pipeline`: Multi-milestone synthetic RESO Data Dictionary 2.0 ingestion, ledger, API, analytics, report, and auth engineering suite (60 hidden `pytest` checks).

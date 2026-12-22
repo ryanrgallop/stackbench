@@ -129,6 +129,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     extra: dict[str, object] = {"sandbox": args.sandbox, "cua_coords": args.cua_coords}
     if args.wall_timeout_s is not None:
         extra["wall_timeout_s"] = args.wall_timeout_s
+    if args.max_turn_tokens is not None:
+        extra["max_turn_tokens"] = args.max_turn_tokens
+    if args.max_case_tokens is not None:
+        extra["max_case_tokens"] = args.max_case_tokens
     if args.max_steps is not None:
         extra["max_steps"] = args.max_steps
     if args.max_misclicks is not None:
@@ -158,6 +162,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
         extra=extra,
     )
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_apply_budgets(args: argparse.Namespace) -> int:
+    from stackbench.budgets import apply_budgets_to_run_dir
+
+    results = [apply_budgets_to_run_dir(d, dry_run=args.dry_run) for d in args.run_dirs]
+    print(json.dumps(results, indent=2))
     return 0
 
 
@@ -337,7 +349,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Per-chunk read idle timeout in seconds (0 = unlimited)",
     )
-    p_run.add_argument("--wall-timeout-s", type=float, default=None, help="Per-milestone wall-clock budget in seconds (0 = unlimited)")
+    p_run.add_argument("--wall-timeout-s", type=float, default=None, help="Override per-case wall-clock budget in seconds (0 = unlimited)")
+    p_run.add_argument("--max-turn-tokens", type=int, default=None, help="Override per-turn completion token cap (0 = unlimited)")
+    p_run.add_argument("--max-case-tokens", type=int, default=None, help="Override per-case cumulative completion token cap (0 = unlimited)")
     p_run.add_argument("--max-steps", type=int, default=None, help="Max agent loop steps per coding or web workflow case")
     p_run.add_argument("--max-misclicks", type=int, default=None, help="Max non-interactive misclicks per web_workflow case")
     p_run.add_argument("--workers", type=int, default=4, help="Concurrent worker count for non-perf jobs")
@@ -406,6 +420,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("run_b")
     p_cmp.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p_cmp.set_defaults(func=_cmd_compare)
+
+    p_bud = sub.add_parser("apply-budgets", help="Retrospectively enforce v0.4 usability token/wall budgets on completed run directories")
+    p_bud.add_argument("run_dirs", nargs="+")
+    p_bud.add_argument("--dry-run", action="store_true", help="Report cases that would flip without modifying results.jsonl")
+    p_bud.set_defaults(func=_cmd_apply_budgets)
 
     p_pub = sub.add_parser("publish", help="Export sanitized Markdown, CSV, chart JSON, interactive report.html, and optional PNG social cards")
     p_pub.add_argument("run_dirs", nargs="+")

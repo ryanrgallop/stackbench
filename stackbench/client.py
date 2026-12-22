@@ -191,6 +191,7 @@ class OpenAICompatClient:
         extra_body: dict[str, Any] | None = None,
         model: str | None = None,
         on_first_token: Callable[[float], None] | None = None,
+        deadline: float | None = None,
     ) -> ChatResponse:
         payload: dict[str, Any] = {
             "model": model or self.model,
@@ -221,14 +222,39 @@ class OpenAICompatClient:
                 if isinstance(fn, dict) and isinstance(fn.get("name"), str):
                     declared_tool_names.add(fn["name"])
 
+        if deadline is not None and time.perf_counter() >= deadline:
+            return ChatResponse(
+                content="",
+                reasoning="",
+                tool_calls=[],
+                telemetry=StepTelemetry(
+                    total_s=0.0,
+                    finish_reason="wall_timeout",
+                    error_type="wall_timeout",
+                ),
+                started_at=time.perf_counter(),
+            )
+
         gate = self._concurrency_sem if self._concurrency_sem is not None else nullcontext()
         with gate:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return ChatResponse(
+                    content="",
+                    reasoning="",
+                    tool_calls=[],
+                    telemetry=StepTelemetry(
+                        total_s=0.0,
+                        finish_reason="wall_timeout",
+                        error_type="wall_timeout",
+                    ),
+                    started_at=time.perf_counter(),
+                )
             try:
-                return self._stream_once(payload, messages, declared_tool_names, on_first_token)
+                return self._stream_once(payload, messages, declared_tool_names, on_first_token, deadline)
             except _StreamOptionsRejected:
                 self._supports_stream_options = False
                 payload.pop("stream_options", None)
-                return self._stream_once(payload, messages, declared_tool_names, on_first_token)
+                return self._stream_once(payload, messages, declared_tool_names, on_first_token, deadline)
 
     def _stream_once(
         self,
@@ -236,6 +262,7 @@ class OpenAICompatClient:
         messages: list[dict[str, Any]],
         declared_tool_names: set[str],
         on_first_token: Callable[[float], None] | None = None,
+        deadline: float | None = None,
     ) -> ChatResponse:
         url = f"{self.base_url}/chat/completions"
         t_start = time.perf_counter()
@@ -255,6 +282,9 @@ class OpenAICompatClient:
         error_type: str | None = None
 
         read_timeout = self.timeout_s if self.timeout_s > 0 else None
+        if deadline is not None:
+            rem = max(0.5, deadline - time.perf_counter())
+            read_timeout = min(read_timeout, rem) if read_timeout is not None else rem
         timeout = httpx.Timeout(connect=30.0, read=read_timeout, write=60.0, pool=30.0)
         client_kwargs: dict[str, Any] = {"timeout": timeout}
         if self._transport is not None:
@@ -281,6 +311,10 @@ class OpenAICompatClient:
                         )
 
                     for line in resp.iter_lines():
+                        if deadline is not None and time.perf_counter() >= deadline:
+                            finish_reason = "wall_timeout"
+                            error_type = "wall_timeout"
+                            break
                         if not line:
                             continue
                         if not line.startswith("data:"):
@@ -363,7 +397,11 @@ class OpenAICompatClient:
         except InfraError:
             raise
         except httpx.TimeoutException as exc:
-            raise InfraError("timeout", f"Request timed out after {self.timeout_s}s: {exc}") from exc
+            if deadline is not None and time.perf_counter() >= deadline:
+                finish_reason = "wall_timeout"
+                error_type = "wall_timeout"
+            else:
+                raise InfraError("timeout", f"Request timed out after {self.timeout_s}s: {exc}") from exc
         except httpx.HTTPError as exc:
             raise InfraError("connection_error", f"HTTP transport error: {exc}") from exc
 
