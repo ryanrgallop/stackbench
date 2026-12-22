@@ -192,7 +192,44 @@ def _parse_num(s: str) -> float | None:
     return None
 
 
-def grade_chartqapro_answer(raw_response: str, expected: str, question_type: str) -> tuple[bool, str]:
+def _extract_mc_options(question: str) -> dict[str, str]:
+    options: dict[str, str] = {}
+    for line in (question or "").splitlines():
+        m = re.match(r"^\s*\(?([a-fA-F])[\)\.:]\s+(.+?)\s*$", line)
+        if m:
+            options[m.group(1).upper()] = m.group(2).strip()
+    return options
+
+
+def _match_text_or_num(got: str, exp: str, *, rel_tol: float = 0.05) -> bool:
+    exp_num = _parse_num(exp)
+    if exp_num is not None:
+        got_num = _parse_num(got)
+        if got_num is None:
+            m = re.search(r"-?\d+(?:\.\d+)?", got.replace(",", ""))
+            got_num = float(m.group(0)) if m else None
+        if got_num is not None:
+            tol = max(abs(exp_num) * rel_tol, 1e-6)
+            if abs(got_num - exp_num) <= tol:
+                return True
+            if "%" in exp and abs(got_num * 100.0 - exp_num) <= tol:
+                return True
+
+    norm_got = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.\-% ]+", " ", got.lower())).strip()
+    norm_exp = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.\-% ]+", " ", exp.lower())).strip()
+    if norm_got == norm_exp:
+        return True
+    if rel_tol > 0 and norm_exp and len(norm_exp) >= 3 and re.search(rf"\b{re.escape(norm_exp)}\b", norm_got):
+        return True
+    return False
+
+
+def grade_chartqapro_answer(
+    raw_response: str,
+    expected: str,
+    question_type: str,
+    question: str = "",
+) -> tuple[bool, str]:
     got = _extract_answer(raw_response)
     exp = expected.strip()
     if not got:
@@ -204,28 +241,21 @@ def grade_chartqapro_answer(raw_response: str, expected: str, question_type: str
         ok = any(tok in low for tok in ("unanswerable", "cannot be determined", "not shown", "not provided", "insufficient"))
         return ok, got
 
-    # ChartQA standard 5% relative tolerance for numeric answers
-    exp_num = _parse_num(exp)
-    if exp_num is not None:
-        got_num = _parse_num(got)
-        if got_num is None:
-            m = re.search(r"-?\d+(?:\.\d+)?", got.replace(",", ""))
-            got_num = float(m.group(0)) if m else None
-        if got_num is not None:
-            tol = max(abs(exp_num) * 0.05, 1e-6)
-            if abs(got_num - exp_num) <= tol:
-                return True, got
-            # Handle percentage scale mismatch (e.g. 0.45 vs 45%)
-            if "%" in exp and abs(got_num * 100.0 - exp_num) <= tol:
-                return True, got
+    # Multiple-choice questions: accept bare letter ("C"), prefixed letter ("c) foo"), or exact matching option text ("foo").
+    if "multi choice" in question_type.lower() or re.fullmatch(r"[A-Fa-f]", exp):
+        exp_letter = exp.upper()
+        if got.strip().upper() == exp_letter:
+            return True, got
+        m_lead = re.match(r"^\s*\(?([a-fA-F])[\)\.:]\s*", got)
+        if m_lead:
+            return m_lead.group(1).upper() == exp_letter, got
+        options = _extract_mc_options(question)
+        opt_text = options.get(exp_letter)
+        if opt_text and _match_text_or_num(got.strip(), opt_text, rel_tol=0.0):
+            return True, got
+        return False, got
 
-    norm_got = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.\-% ]+", " ", got.lower())).strip()
-    norm_exp = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.\-% ]+", " ", exp.lower())).strip()
-    if norm_got == norm_exp:
-        return True, got
-    if norm_exp and len(norm_exp) >= 3 and re.search(rf"\b{re.escape(norm_exp)}\b", norm_got):
-        return True, got
-    return False, got
+    return _match_text_or_num(got, exp), got
 
 
 @dataclass
@@ -286,11 +316,16 @@ class ChartQAProCase:
 
         b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
         extra_para = f"\nContext paragraph: {row['paragraph']}\n" if row.get("paragraph") else ""
+        mc_hint = (
+            ' For multiple-choice questions, return only the option letter (e.g. {"answer": "C"}).'
+            if "multi choice" in str(row.get("question_type", "")).lower()
+            else ""
+        )
         prompt = (
             f"Inspect the chart/image carefully and answer the question.{extra_para}\n"
             f"Question: {row['question']}\n\n"
             'If the question cannot be answered from the image, return {"answer": "unanswerable"}. '
-            'Otherwise return strict JSON only with the exact concise answer: {"answer": "<value>"}.'
+            f'Otherwise return strict JSON only with the exact concise answer: {{"answer": "<value>"}}.{mc_hint}'
         )
         messages = [
             {
@@ -314,7 +349,12 @@ class ChartQAProCase:
             extra_body=ctx.extra.get("extra_body"),
         )
         stop_reason, clean = classify_response_stop_reason(resp)
-        ok, got = grade_chartqapro_answer(resp.content, str(row["answer"]), str(row["question_type"]))
+        ok, got = grade_chartqapro_answer(
+            resp.content,
+            str(row["answer"]),
+            str(row["question_type"]),
+            str(row["question"]),
+        )
         failure_reasons = [] if ok else [f"wrong_answer:got={got!r},expected={row['answer']!r}"]
 
         t_abs, t_rel = resolve_transcript_path(ctx, self.track, self.case_id)

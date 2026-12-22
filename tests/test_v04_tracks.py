@@ -214,10 +214,22 @@ def test_gui_grounding_and_chartqapro_graders(tmp_path: Path) -> None:
     gres = gcase.run(_StubClient('{"x": 500, "y": 500}'), ctx)  # type: ignore[arg-type]
     assert gres.passed is True
 
-    # ChartQAPro grading (5% tolerance + abstention)
+    # ChartQAPro grading (5% tolerance + abstention + multi-choice letter/text)
     assert grade_chartqapro_answer('{"answer": "104"}', "100", "Factoid")[0] is True
     assert grade_chartqapro_answer('{"answer": "120"}', "100", "Factoid")[0] is False
     assert grade_chartqapro_answer('{"answer": "unanswerable"}', "Unanswerable", "Unanswerable")[0] is True
+    mc_q = "which category?\n\na) foo\nb) bar\nc) national insurance rate rise\nd) baz"
+    assert grade_chartqapro_answer('{"answer": "C"}', "C", "Multi Choice", mc_q)[0] is True
+    assert grade_chartqapro_answer('{"answer": "c) national insurance rate rise"}', "C", "Multi Choice", mc_q)[0] is True
+    assert grade_chartqapro_answer('{"answer": "national insurance rate rise"}', "C", "Multi Choice", mc_q)[0] is True
+    assert grade_chartqapro_answer('{"answer": "foo"}', "C", "Multi Choice", mc_q)[0] is False
+    mc_num_q = "total defaults?\n\na) 1,000,000\nb) 1,200,000\nc) 1,314,002\nd) 1,500,000"
+    assert grade_chartqapro_answer('{"answer": "1,314,002"}', "C", "Multi Choice", mc_num_q)[0] is True
+    assert grade_chartqapro_answer('{"answer": "1,200,000"}', "C", "Multi Choice", mc_num_q)[0] is False
+    mc_close_q = "diff?\n\na) 36%\nb) 37%\nc) 38%\nd) 39%"
+    assert grade_chartqapro_answer('{"answer": "36%"}', "A", "Multi Choice", mc_close_q)[0] is True
+    assert grade_chartqapro_answer('{"answer": "37%"}', "A", "Multi Choice", mc_close_q)[0] is False
+    assert grade_chartqapro_answer('{"answer": "b) 37%"}', "A", "Multi Choice", mc_close_q)[0] is False
 
     cdir = tmp_path / "chart"
     (cdir / "images").mkdir(parents=True)
