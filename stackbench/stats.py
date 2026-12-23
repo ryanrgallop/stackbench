@@ -15,6 +15,41 @@ CAPABILITY_PILLARS: dict[str, tuple[str, ...]] = {
 
 TEXT_CODE_PILLARS: tuple[str, ...] = ("coding", "data_ctx", "agent")
 
+TASK_DEPTH_WEIGHTS: dict[str, float] = {
+    "terminal_bench": 20.0,
+    "anchor": 20.0,
+    "webarena": 15.0,
+    "longbench_v2": 15.0,
+    "bfcl": 10.0,
+    "agentdojo": 10.0,
+    "image_reading": 5.0,
+    "gui_grounding": 5.0,
+    "oolong": 5.0,
+}
+
+DEFAULT_FALLBACK_TRACK_WEIGHT = 10.0
+
+
+def compute_weighted_track_score(
+    track_summaries: dict[str, dict[str, Any]],
+    weights: dict[str, float] | None = None,
+) -> float | None:
+    """Compute normalized weighted check pass-rate (0-100) across scored non-perf tracks."""
+    wmap = TASK_DEPTH_WEIGHTS if weights is None else weights
+    num = 0.0
+    den = 0.0
+    for track, g in track_summaries.items():
+        if track == "perf" or int(g.get("checks_total", 0)) <= 0:
+            continue
+        w = float(wmap.get(track, DEFAULT_FALLBACK_TRACK_WEIGHT if weights is None else 0.0))
+        if w <= 0.0:
+            continue
+        num += float(g["checks_pass_rate"]) * w
+        den += w
+    if den <= 0.0:
+        return None
+    return round(100.0 * num / den, 2)
+
 
 def wilson_ci(
     successes: int,
@@ -174,6 +209,7 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         if t != "perf" and int(g.get("checks_total", 0)) > 0
     ]
     composites = {
+        "task_depth_pct": compute_weighted_track_score(track_summaries),
         "four_pillar_pct": round(sum(all_pillar_scores) / float(len(all_pillar_scores)), 2)
         if all_pillar_scores
         else None,

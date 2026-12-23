@@ -8,7 +8,12 @@ from typing import Any
 
 from stackbench.report_ui import extract_report_details, render_report_html, render_social_cards
 from stackbench.schema import find_leak_violations, sanitize_obj
-from stackbench.stats import filter_shared_case_records, load_run_dir, summarize_records
+from stackbench.stats import (
+    TASK_DEPTH_WEIGHTS,
+    filter_shared_case_records,
+    load_run_dir,
+    summarize_records,
+)
 
 
 def _extract_perf_series(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -332,8 +337,8 @@ def _render_markdown(
                 "",
                 "## Capability Pillars (Clean Checks)",
                 "",
-                "| Model | Memory (Weights -> Peak) | 4-Pillar Avg | Text/Code (3-Pillar) | Coding | Data & Ctx | Agent | Vision & GUI |",
-                "|---|---|---|---|---|---|---|---|",
+                "| Model | Memory (Weights -> Peak) | Task-Depth | 4-Pillar Avg | Text/Code (3-Pillar) | Coding | Data & Ctx | Agent | Vision & GUI |",
+                "|---|---|---|---|---|---|---|---|---|",
             ]
         )
         def _fmt_pct(val: Any) -> str:
@@ -352,7 +357,7 @@ def _render_markdown(
             comp = entry["summary"].get("composites") or {}
             pils = entry["summary"].get("pillars") or {}
             lines.append(
-                f"| {model_lbl} | {mem_str} | {_fmt_pct(comp.get('four_pillar_pct'))} | {_fmt_pct(comp.get('text_code_pct'))} "
+                f"| {model_lbl} | {mem_str} | {_fmt_pct(comp.get('task_depth_pct'))} | {_fmt_pct(comp.get('four_pillar_pct'))} | {_fmt_pct(comp.get('text_code_pct'))} "
                 f"| {_fmt_pil(pils, 'coding')} | {_fmt_pil(pils, 'data_ctx')} | {_fmt_pil(pils, 'agent')} | {_fmt_pil(pils, 'vision_gui')} |"
             )
 
@@ -639,6 +644,7 @@ def _render_charts(
         )
     return {
         "schema_version": "stackbench-charts/v1",
+        "task_depth_weights": dict(TASK_DEPTH_WEIGHTS),
         "shared_cases": shared_meta or {},
         "runs": runs_out,
     }

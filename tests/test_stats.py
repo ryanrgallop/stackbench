@@ -350,3 +350,35 @@ def test_paired_mcnemar_exact_in_compare_runs() -> None:
     md = format_comparison_markdown(comp)
     assert "McNemar p (A/B)" in md
     assert "0.0078 (8/0)" in md
+
+
+def test_task_depth_weighted_composite_and_custom_weights() -> None:
+    from stackbench.stats import TASK_DEPTH_WEIGHTS, compute_weighted_track_score
+
+    # Verify canonical 8 default v0.4 tracks sum to 100.
+    default_v04 = [
+        "terminal_bench",
+        "anchor",
+        "webarena",
+        "longbench_v2",
+        "bfcl",
+        "agentdojo",
+        "image_reading",
+        "gui_grounding",
+    ]
+    assert sum(TASK_DEPTH_WEIGHTS[t] for t in default_v04) == 100.0
+
+    records = [
+        {"track": "terminal_bench", "case_id": "t1", "status": "pass", "passed": True, "checks_passed": 10, "checks_total": 10, "telemetry": {}},
+        {"track": "anchor", "case_id": "a1", "status": "pass", "passed": True, "checks_passed": 10, "checks_total": 10, "telemetry": {}},
+        {"track": "gui_grounding", "case_id": "g1", "status": "fail", "passed": False, "checks_passed": 0, "checks_total": 10, "telemetry": {}},
+    ]
+    summary = summarize_records(records)
+    # Weights: terminal_bench=20 (100%), anchor=20 (100%), gui_grounding=5 (0%) -> 40/45 = 88.89%
+    assert math.isclose(summary["composites"]["task_depth_pct"], 88.89, abs_tol=1e-2)
+    # Custom weight zeroing out gui_grounding yields 100.0%
+    custom = compute_weighted_track_score(
+        summary["tracks"],
+        weights={"terminal_bench": 1.0, "anchor": 1.0, "gui_grounding": 0.0},
+    )
+    assert custom == 100.0

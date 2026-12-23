@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from stackbench.schema import sanitize_obj
+from stackbench.stats import CAPABILITY_PILLARS, TASK_DEPTH_WEIGHTS
 
 ASPECT_VIEWPORTS: dict[str, tuple[int, int]] = {
     "16:9": (1920, 1080),
@@ -455,6 +456,8 @@ def extract_report_details(
     return sanitize_obj(
         {
             "suite_era": "v0.4" if is_v04 else "legacy",
+            "task_depth_weights": dict(TASK_DEPTH_WEIGHTS),
+            "capability_pillars": {k: list(v) for k, v in CAPABILITY_PILLARS.items()},
             "capabilities": {
                 "has_memory": has_memory,
                 "has_perf": has_perf,
@@ -991,6 +994,109 @@ _REPORT_HTML_TEMPLATE = r"""<!DOCTYPE html>
     border-radius: 7px;
     padding: 9px 11px;
   }
+  .weight-drawer {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .weight-drawer.collapsed { display: none; }
+  .weight-drawer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .weight-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  @media (max-width: 1020px) { .weight-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 580px) { .weight-grid { grid-template-columns: 1fr; } }
+  .track-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    transition: opacity 0.12s, border-color 0.12s;
+  }
+  .track-card.disabled {
+    opacity: 0.45;
+    border-color: var(--border-soft);
+  }
+  .track-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .track-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .track-toggle input {
+    accent-color: var(--blue);
+    cursor: pointer;
+    margin: 0;
+  }
+  .track-pct {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--blue);
+    white-space: nowrap;
+  }
+  .track-card.disabled .track-pct { color: var(--dim); }
+  .track-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .track-slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--blue);
+    cursor: pointer;
+    height: 4px;
+  }
+  .track-raw {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    width: 34px;
+    text-align: right;
+  }
+  .track-sub {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--dim);
+    margin-top: 3px;
+  }
+  .formula-bar {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  th.dim-col, td.dim-col { opacity: 0.35; }
 </style>
 </head>
 <body>
@@ -1047,6 +1153,27 @@ const TRACK_LABELS = {
   longctx: 'LongCtx',
 };
 
+const TRACK_TIERS = {
+  terminal_bench: 'Multi-step CLI / Docker',
+  anchor: '40-ex 4-lang coding',
+  webarena: 'Live browser workflows',
+  longbench_v2: 'Long-doc reasoning',
+  bfcl: 'Multi-turn tool state',
+  agentdojo: 'Tools + injection defense',
+  image_reading: 'Single-shot chart reading',
+  gui_grounding: 'Single-click bbox',
+  oolong: 'Full-context counting',
+  reso_pipeline: 'Multi-milestone pipeline',
+  git_workflow: '3-way merge conflict',
+  agent: 'Multi-turn agent suite',
+  ruler: 'Context depth stress',
+  legal: 'Full-contract CUAD audit',
+  structured: 'Structured JSON tasks',
+  vision: 'Multimodal vision checks',
+  web_workflow: 'Live browser workflow',
+  longctx: 'Long-context probes',
+};
+
 const PILLAR_META = [
   { key: 'coding', label: 'Coding', desc: 'Polyglot + Terminal-Bench' },
   { key: 'data_ctx', label: 'Data & Ctx', desc: 'LongBench v2' },
@@ -1055,15 +1182,15 @@ const PILLAR_META = [
 ];
 
 const V04_TRACK_ORDER = [
-  'anchor',
   'terminal_bench',
-  'longbench_v2',
-  'oolong',
-  'agentdojo',
-  'bfcl',
+  'anchor',
   'webarena',
-  'gui_grounding',
+  'longbench_v2',
+  'bfcl',
+  'agentdojo',
   'image_reading',
+  'gui_grounding',
+  'oolong',
 ];
 const LEGACY_TRACK_ORDER = [
   'reso_pipeline',
@@ -1080,21 +1207,34 @@ const LEGACY_TRACK_ORDER = [
 
 const CAPS = DATA.capabilities || {};
 const IS_V04 = DATA.suite_era === 'v0.4';
+const TASK_DEPTH_W = DATA.task_depth_weights || {
+  terminal_bench: 20, anchor: 20, webarena: 15, longbench_v2: 15,
+  bfcl: 10, agentdojo: 10, image_reading: 5, gui_grounding: 5, oolong: 5,
+};
+const CAP_PILLARS = DATA.capability_pillars || {
+  coding: ['anchor', 'terminal_bench', 'reso_pipeline', 'git_workflow'],
+  data_ctx: ['longbench_v2', 'oolong', 'structured', 'ruler', 'legal', 'longctx'],
+  agent: ['agentdojo', 'bfcl', 'agent'],
+  vision_gui: ['webarena', 'gui_grounding', 'image_reading', 'vision', 'web_workflow'],
+};
 const params = new URLSearchParams(window.location.search);
 
 let activeView = params.get('view') || (CAPS.has_memory ? 'memory' : 'heatmap');
 let activeAspect = (params.get('aspect') || 'full').replace(':', 'x');
 if (params.get('card') === '1') document.body.classList.add('card-mode');
 
-let sortCol = 'four_pillar';
+let sortCol = 'weighted';
 let scoreScope = params.get('scope') === 'shared' ? 'shared' : 'all';
 let heatmapMode = 'pillars';
 let hwFilter = 'all';
 let paretoX = 'c1';
-let paretoY = params.get('y') || 'four_pillar';
-let memoryY = params.get('y') || 'four_pillar';
+let paretoY = params.get('y') || 'weighted';
+let memoryY = params.get('y') || 'weighted';
 let memoryScale = params.get('scale') || 'auto';
 let memoryBasis = params.get('basis') || 'range';
+let weightDrawerOpen = false;
+let activePreset = IS_V04 ? 'task_depth' : 'equal_pillars';
+let trackWeights = {};
 let swimCaseIdx = 0;
 let swimTrackFilter = 'all';
 let swimTimer = null;
@@ -1102,6 +1242,323 @@ let swimClock = 0;
 let legalContractIdx = 0;
 let legalModelIdx = 0;
 let legalSelectedCat = null;
+
+function allPresentTracks() {
+  const runs = DATA.runs || [];
+  const baseOrder = IS_V04 ? V04_TRACK_ORDER : LEGACY_TRACK_ORDER;
+  const seen = new Set();
+  runs.forEach(r => {
+    const trks = r.tracks || {};
+    Object.entries(trks).forEach(([t, g]) => {
+      if (t !== 'perf' && g && Number(g.checks_total || 0) > 0) seen.add(t);
+    });
+  });
+  const extras = [...seen].filter(t => !baseOrder.includes(t)).sort();
+  return [...baseOrder.filter(t => seen.has(t)), ...extras];
+}
+
+function pillarOfTrack(t) {
+  for (const pm of PILLAR_META) {
+    if ((CAP_PILLARS[pm.key] || []).includes(t)) return pm.label;
+  }
+  return 'Other';
+}
+
+function presetList() {
+  const list = [];
+  if (IS_V04) {
+    list.push({ key: 'task_depth', label: 'Task-Depth' });
+    list.push({ key: 'heavy_eng', label: 'Heavy Eng' });
+  }
+  list.push({ key: 'equal_pillars', label: 'Equal Pillars' });
+  list.push({ key: 'equal_tracks', label: 'Equal Tracks' });
+  list.push({ key: 'text_code', label: 'Text & Code' });
+  list.push({ key: 'coding', label: 'Coding' });
+  list.push({ key: 'agent', label: 'Agent' });
+  list.push({ key: 'vision_gui', label: 'Vision & GUI' });
+  return list;
+}
+
+function presetLabel(key) {
+  if (key === 'custom') return 'Custom';
+  const found = presetList().find(p => p.key === key);
+  return found ? found.label : 'Weighted';
+}
+
+function computePresetWeights(key) {
+  const tracks = allPresentTracks();
+  const out = {};
+  if (key === 'task_depth') {
+    tracks.forEach(t => { out[t] = Number(TASK_DEPTH_W[t] ?? 10); });
+    return out;
+  }
+  if (key === 'heavy_eng') {
+    const hw = {
+      terminal_bench: 25, anchor: 20, webarena: 15, longbench_v2: 15,
+      bfcl: 10, agentdojo: 10, image_reading: 2.5, gui_grounding: 2.5, oolong: 5,
+    };
+    tracks.forEach(t => { out[t] = Number(hw[t] ?? 10); });
+    return out;
+  }
+  if (key === 'equal_tracks') {
+    tracks.forEach(t => { out[t] = 10; });
+    return out;
+  }
+  if (key === 'equal_pillars' || key === 'text_code') {
+    const pKeys = key === 'text_code' ? ['coding', 'data_ctx', 'agent'] : ['coding', 'data_ctx', 'agent', 'vision_gui'];
+    tracks.forEach(t => { out[t] = 0; });
+    const activePillars = pKeys.filter(pk => tracks.some(t => (CAP_PILLARS[pk] || []).includes(t)));
+    const pShare = activePillars.length > 0 ? 100 / activePillars.length : 0;
+    activePillars.forEach(pk => {
+      const members = tracks.filter(t => (CAP_PILLARS[pk] || []).includes(t));
+      const each = pShare / Math.max(1, members.length);
+      members.forEach(t => { out[t] = Number(each.toFixed(2)); });
+    });
+    return out;
+  }
+  if (key === 'coding' || key === 'data_ctx' || key === 'agent' || key === 'vision_gui') {
+    const members = new Set(CAP_PILLARS[key] || []);
+    tracks.forEach(t => { out[t] = members.has(t) ? 10 : 0; });
+    return out;
+  }
+  tracks.forEach(t => { out[t] = 10; });
+  return out;
+}
+
+function applyWeightPreset(key) {
+  activePreset = key;
+  const wmap = computePresetWeights(key);
+  allPresentTracks().forEach(t => {
+    const v = Number(wmap[t] ?? 0);
+    trackWeights[t] = { enabled: v > 0, weight: v > 0 ? v : 10 };
+  });
+}
+
+(function initWeights() {
+  const urlPreset = params.get('preset');
+  const urlY = params.get('y');
+  const urlW = params.get('w');
+  if (urlPreset && presetList().some(p => p.key === urlPreset)) {
+    applyWeightPreset(urlPreset);
+  } else if (urlY && urlY !== 'c1_speed' && urlY !== 'weighted') {
+    const yMap = {
+      four_pillar: 'equal_pillars',
+      text_code: 'text_code',
+      coding: 'coding',
+      data_ctx: 'data_ctx',
+      agent: 'agent',
+      vision_gui: 'vision_gui',
+      task_depth: 'task_depth',
+    };
+    applyWeightPreset(yMap[urlY] || (IS_V04 ? 'task_depth' : 'equal_pillars'));
+    memoryY = 'weighted';
+    paretoY = 'weighted';
+  } else {
+    applyWeightPreset(IS_V04 ? 'task_depth' : 'equal_pillars');
+  }
+  if (urlW) {
+    activePreset = 'custom';
+    allPresentTracks().forEach(t => { trackWeights[t] = { enabled: false, weight: 10 }; });
+    urlW.split(',').forEach(part => {
+      const [k, raw] = part.split(':');
+      const v = parseFloat(raw);
+      if (trackWeights[k] && !Number.isNaN(v) && v >= 0) {
+        trackWeights[k] = { enabled: v > 0, weight: v > 0 ? v : 10 };
+      }
+    });
+  }
+})();
+
+function normalizedTrackWeights() {
+  const tracks = allPresentTracks();
+  const eff = {};
+  let sum = 0;
+  let activeCount = 0;
+  tracks.forEach(t => {
+    const st = trackWeights[t] || { enabled: true, weight: 10 };
+    const v = st.enabled ? Math.max(0, Number(st.weight) || 0) : 0;
+    eff[t] = v;
+    sum += v;
+    if (v > 0) activeCount += 1;
+  });
+  const norm = {};
+  tracks.forEach(t => {
+    norm[t] = sum > 0 ? eff[t] / sum : 0;
+  });
+  return { tracks, norm, sum, activeCount };
+}
+
+function weightedTrackScore(rv) {
+  const { tracks, norm, sum } = normalizedTrackWeights();
+  if (sum <= 0) return null;
+  let num = 0;
+  let den = 0;
+  tracks.forEach(t => {
+    const w = norm[t];
+    if (w <= 0) return;
+    const g = (rv.tracks || {})[t];
+    if (g && Number(g.checks_total || 0) > 0) {
+      const rate = typeof g.checks_pass_rate === 'number' ? g.checks_pass_rate : (g.checks_passed / g.checks_total);
+      num += 100 * rate * w;
+      den += w;
+    }
+  });
+  return den > 0 ? num / den : null;
+}
+
+function activeScoreTitle() {
+  const { activeCount } = normalizedTrackWeights();
+  if (activePreset === 'custom') return `Custom (${activeCount}T)`;
+  return presetLabel(activePreset);
+}
+
+function weightSummaryText() {
+  const { tracks, norm, activeCount } = normalizedTrackWeights();
+  if (activeCount === 0) return 'No tracks enabled';
+  const parts = tracks
+    .filter(t => norm[t] > 0)
+    .map(t => `${trackLabel(t)} ${Math.round(norm[t] * 100)}%`);
+  return `${presetLabel(activePreset)}: ${parts.join(' · ')}`;
+}
+
+function renderWeightControlsHtml(extraRightHtml) {
+  const { tracks, norm, activeCount } = normalizedTrackWeights();
+  const presetBtns = presetList().map(p =>
+    `<button class="btn ${activePreset === p.key ? 'active' : ''}" data-w-preset="${p.key}">${esc(p.label)}</button>`
+  ).join('') + (activePreset === 'custom' ? `<button class="btn active" data-w-preset="custom" disabled>Custom</button>` : '');
+
+  const cards = tracks.map(t => {
+    const st = trackWeights[t] || { enabled: true, weight: 10 };
+    const pctStr = (norm[t] * 100).toFixed(1).replace(/\.0$/, '');
+    const rawStr = Number(st.weight).toFixed(1).replace(/\.0$/, '');
+    const tier = TRACK_TIERS[t] || pillarOfTrack(t);
+    return `<div class="track-card ${st.enabled ? '' : 'disabled'}" data-track-card="${esc(t)}">
+      <div class="track-card-top">
+        <label class="track-toggle">
+          <input type="checkbox" data-toggle-track="${esc(t)}" ${st.enabled ? 'checked' : ''} />
+          <span>${esc(trackLabel(t))}</span>
+        </label>
+        <span class="track-pct" data-pct-for="${esc(t)}">${st.enabled ? pctStr + '%' : 'OFF'}</span>
+      </div>
+      <div class="track-slider-row">
+        <input type="range" min="1" max="50" step="0.5" value="${st.weight}" data-slide-track="${esc(t)}" ${st.enabled ? '' : 'disabled'} />
+        <span class="track-raw" data-raw-for="${esc(t)}">${rawStr}</span>
+      </div>
+      <div class="track-sub">${esc(pillarOfTrack(t))} · ${esc(tier)}</div>
+    </div>`;
+  }).join('');
+
+  return `
+    <div class="controls-row interactive-only">
+      <div class="ctrl-group">
+        <span class="ctrl-lbl">Weights:</span>
+        ${presetBtns}
+      </div>
+      <div class="ctrl-group">
+        <button class="btn ${weightDrawerOpen ? 'active' : ''}" id="btnToggleWeightDrawer">Tune Tracks (${activeCount}/${tracks.length})</button>
+        ${extraRightHtml || ''}
+      </div>
+    </div>
+    <div class="weight-drawer interactive-only ${weightDrawerOpen ? '' : 'collapsed'}" id="weightDrawer">
+      <div class="weight-drawer-head">
+        <span class="stage-meta">Toggle any test set on/off or drag its relative weight (auto-normalized to 100%).</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn" id="btnWeightsAllOn">All On</button>
+          <button class="btn" id="btnWeightsCopyUrl">Copy Share URL</button>
+        </div>
+      </div>
+      <div class="weight-grid">${cards}</div>
+    </div>
+    <div class="formula-bar">
+      <span id="formulaBarText">${esc(weightSummaryText())}</span>
+      <span>${scoreScope === 'shared' ? 'Strict shared-case intersection' : 'All scored checks'}</span>
+    </div>
+  `;
+}
+
+function updateWeightReadouts() {
+  const { tracks, norm, activeCount } = normalizedTrackWeights();
+  tracks.forEach(t => {
+    const st = trackWeights[t] || { enabled: true, weight: 10 };
+    const pctEl = document.querySelector(`[data-pct-for="${t}"]`);
+    if (pctEl) pctEl.textContent = st.enabled ? `${(norm[t] * 100).toFixed(1).replace(/\.0$/, '')}%` : 'OFF';
+    const rawEl = document.querySelector(`[data-raw-for="${t}"]`);
+    if (rawEl) rawEl.textContent = Number(st.weight).toFixed(1).replace(/\.0$/, '');
+  });
+  const fb = document.getElementById('formulaBarText');
+  if (fb) fb.textContent = weightSummaryText();
+  const btn = document.getElementById('btnToggleWeightDrawer');
+  if (btn) btn.textContent = `Tune Tracks (${activeCount}/${tracks.length})`;
+  document.querySelectorAll('[data-w-preset]').forEach(b => {
+    b.classList.toggle('active', b.dataset.wPreset === activePreset);
+  });
+}
+
+function bindWeightEvents(onBodyRefresh) {
+  document.querySelectorAll('[data-w-preset]').forEach(btn => {
+    if (btn.disabled) return;
+    btn.onclick = () => {
+      applyWeightPreset(btn.dataset.wPreset);
+      if (activeView === 'memory_speed') activeView = 'memory';
+      memoryY = 'weighted';
+      paretoY = 'weighted';
+      render();
+    };
+  });
+  const btnDrawer = document.getElementById('btnToggleWeightDrawer');
+  if (btnDrawer) {
+    btnDrawer.onclick = () => { weightDrawerOpen = !weightDrawerOpen; render(); };
+  }
+  const btnAllOn = document.getElementById('btnWeightsAllOn');
+  if (btnAllOn) {
+    btnAllOn.onclick = () => {
+      allPresentTracks().forEach(t => {
+        if (!trackWeights[t]) trackWeights[t] = { enabled: true, weight: 10 };
+        else trackWeights[t].enabled = true;
+      });
+      activePreset = 'custom';
+      render();
+    };
+  }
+  const btnCopy = document.getElementById('btnWeightsCopyUrl');
+  if (btnCopy) {
+    btnCopy.onclick = () => {
+      const parts = allPresentTracks().map(t => {
+        const st = trackWeights[t] || { enabled: true, weight: 10 };
+        return `${t}:${st.enabled ? st.weight : 0}`;
+      });
+      const qs = new URLSearchParams(window.location.search);
+      qs.delete('preset');
+      qs.set('view', activeView);
+      qs.set('w', parts.join(','));
+      if (scoreScope === 'shared') qs.set('scope', 'shared');
+      else qs.delete('scope');
+      const url = `${window.location.origin}${window.location.pathname}?${qs.toString()}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url);
+      btnCopy.textContent = 'Copied!';
+      setTimeout(() => { btnCopy.textContent = 'Copy Share URL'; }, 1200);
+    };
+  }
+  document.querySelectorAll('[data-toggle-track]').forEach(cb => {
+    cb.onchange = () => {
+      const k = cb.dataset.toggleTrack;
+      if (!trackWeights[k]) trackWeights[k] = { enabled: cb.checked, weight: 10 };
+      else trackWeights[k].enabled = cb.checked;
+      activePreset = 'custom';
+      render();
+    };
+  });
+  document.querySelectorAll('[data-slide-track]').forEach(sl => {
+    sl.oninput = () => {
+      const k = sl.dataset.slideTrack;
+      if (!trackWeights[k]) trackWeights[k] = { enabled: true, weight: parseFloat(sl.value) };
+      else trackWeights[k].weight = parseFloat(sl.value);
+      activePreset = 'custom';
+      updateWeightReadouts();
+      if (onBodyRefresh) onBodyRefresh();
+    };
+  });
+}
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -1171,6 +1628,7 @@ function stopSwim() {
 }
 
 function yMetricValue(rv, r, key) {
+  if (key === 'weighted') return weightedTrackScore(rv);
   if (key === 'four_pillar') return typeof rv.composites.four_pillar_pct === 'number' ? rv.composites.four_pillar_pct : null;
   if (key === 'text_code') return typeof rv.composites.text_code_pct === 'number' ? rv.composites.text_code_pct : null;
   if (key === 'coding' || key === 'data_ctx' || key === 'agent' || key === 'vision_gui') {
@@ -1185,6 +1643,7 @@ function yMetricValue(rv, r, key) {
 }
 
 function yMetricLabel(key) {
+  if (key === 'weighted') return `${activeScoreTitle()} (%)`;
   return {
     four_pillar: '4-Pillar Avg (%)',
     text_code: 'Text/Code 3-Pillar (%)',
@@ -1313,17 +1772,23 @@ function sharedLabelText(sm) {
   return `${sm.shared_cases} shared cases`;
 }
 
-function renderMemory(forcedY) {
+function renderMemoryBody(forcedY) {
   const allRuns = DATA.runs || [];
   const hws = uniqueHardware();
   if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
   const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
   const sm = DATA.shared_meta || { shared_cases: 0, union_cases: 0, shared_checks: 0, union_checks: 0, mismatched: false };
-  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
-  if (!canShared) scoreScope = 'all';
 
   const yMode = forcedY || memoryY;
   const isSpeed = yMode === 'c1_speed';
+
+  const hasAnyMem = runs.some(r =>
+    (typeof r.weights_gb === 'number' && r.weights_gb > 0) ||
+    (typeof r.peak_memory_gb === 'number' && r.peak_memory_gb > 0)
+  );
+  if (!hasAnyMem) {
+    return `<div class="empty-state">No memory footprint metadata (weights_gb / peak_memory_gb) recorded on these runs yet. Pass --weights-gb and --peak-memory-gb to stackbench run.</div>`;
+  }
 
   const rawPts = runs
     .map(r => {
@@ -1361,8 +1826,7 @@ function renderMemory(forcedY) {
     .filter(Boolean);
 
   if (!rawPts.length) {
-    return `<div class="stage-head"><h1 class="stage-title">Score vs Memory Frontier</h1></div>
-      <div class="empty-state">No memory footprint metadata (weights_gb / peak_memory_gb) recorded on these runs yet. Pass --weights-gb and --peak-memory-gb to stackbench run.</div>`;
+    return `<div class="empty-state">Enable at least one test set above to compute weighted scores.</div>`;
   }
 
   const { frontierIds, frontierPts } = computePareto(rawPts, true);
@@ -1491,7 +1955,6 @@ function renderMemory(forcedY) {
     </g>`;
   }).join('');
 
-  const legendCols = pts.length <= 4 ? 'grid-2' : 'grid-2';
   const legendItems = pts.map(p => {
     const yStr = isSpeed ? `${p.yVal.toFixed(1)} tok/s` : `${p.yVal.toFixed(1)}%`;
     const memStr = p.xPeak !== null
@@ -1515,16 +1978,52 @@ function renderMemory(forcedY) {
     </div>`;
   }).join('');
 
-  const hwOpts = ['all', ...hws].map(h => `<option value="${esc(h)}" ${hwFilter === h ? 'selected' : ''}>${h === 'all' ? 'All Hardware' : h}</option>`).join('');
-  const yLabel = yMetricLabel(yMode);
-  const title = isSpeed
-    ? 'Memory Footprint vs Decode Speed'
-    : `Score vs Memory Frontier (${IS_V04 ? 'StackBench v0.4' : 'StackBench'})`;
   const xAxisTitle = memoryBasis === 'peak'
     ? `Peak Active Memory (GB, ${useLog ? 'log2 scale' : 'linear scale'})`
     : (memoryBasis === 'loaded'
       ? `Loaded Weights (GB, ${useLog ? 'log2 scale' : 'linear scale'})`
       : `Memory Footprint (GB, ${useLog ? 'log2 scale' : 'linear scale'}): Loaded Weights (solid) to Peak Active (ring)`);
+
+  return `
+    <div class="panel">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+        ${gridY}${tierLines}${xAxisTicks}${frontierSvg}${nodesSvg}
+        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xAxisTitle)}</text>
+      </svg>
+      <div class="grid-2" style="margin-top:12px;gap:8px;">${legendItems}</div>
+    </div>
+    <div class="inspector interactive-only" id="memDetail">Click any model point or legend card above to inspect loaded weights, peak memory, per-pillar breakdown, and budget stop counts.</div>
+  `;
+}
+
+function renderMemory(forcedY) {
+  const allRuns = DATA.runs || [];
+  const hws = uniqueHardware();
+  if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
+  const sm = DATA.shared_meta || { shared_cases: 0, union_cases: 0, shared_checks: 0, union_checks: 0, mismatched: false };
+  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
+  const yMode = forcedY || memoryY;
+  const isSpeed = yMode === 'c1_speed';
+  const hwOpts = ['all', ...hws].map(h => `<option value="${esc(h)}" ${hwFilter === h ? 'selected' : ''}>${h === 'all' ? 'All Hardware' : h}</option>`).join('');
+  const yLabel = yMetricLabel(yMode);
+  const title = isSpeed
+    ? 'Memory Footprint vs Decode Speed'
+    : `Score vs Memory Frontier (${IS_V04 ? 'StackBench v0.4' : 'StackBench'})`;
+
+  const hasAnyMem = allRuns.some(r =>
+    (typeof r.weights_gb === 'number' && r.weights_gb > 0) ||
+    (typeof r.peak_memory_gb === 'number' && r.peak_memory_gb > 0)
+  );
+  if (!hasAnyMem) {
+    return `<div class="stage-head"><h1 class="stage-title">Score vs Memory Frontier</h1></div>
+      <div class="empty-state">No memory footprint metadata (weights_gb / peak_memory_gb) recorded on these runs yet. Pass --weights-gb and --peak-memory-gb to stackbench run.</div>`;
+  }
+
+  const minDataX = Math.min(...allRuns.map(r => r.weights_gb || r.peak_memory_gb || 1e9));
+  const maxDataX = Math.max(...allRuns.map(r => (memoryBasis === 'loaded' ? (r.weights_gb || r.peak_memory_gb || 0) : (r.peak_memory_gb || r.weights_gb || 0))));
+  const useLog = memoryScale === 'log' || (memoryScale === 'auto' && maxDataX / Math.max(1, minDataX) >= 3.5);
 
   const sliceBanner = sm.mismatched && allRuns.length >= 2 && !isSpeed
     ? `<div class="banner">${scoreScope === 'shared'
@@ -1532,23 +2031,9 @@ function renderMemory(forcedY) {
       : `Note: Some runs executed a prior task slice (${sharedLabelText(sm)} shared across all runs). Use Shared Only for strict intersection scoring.`}</div>`
     : '';
 
-  return `
-    <div class="stage-head">
-      <h1 class="stage-title">${title}</h1>
-      <div class="stage-meta">Y: ${yLabel} | ${scoreScope === 'shared' ? sharedLabelText(sm) : 'All scored checks'} | Upper-left = Pareto optimal</div>
-    </div>
-    ${sliceBanner}
+  const speedToggle = `<button class="btn ${isSpeed ? 'active' : ''}" data-mem-y="${isSpeed ? 'weighted' : 'c1_speed'}">${isSpeed ? 'Mode: Speed' : 'Speed Y-Axis'}</button>`;
+  const axisControls = `
     <div class="controls-row interactive-only">
-      <div class="ctrl-group">
-        <span class="ctrl-lbl">Y:</span>
-        <button class="btn ${yMode === 'four_pillar' ? 'active' : ''}" data-mem-y="four_pillar">4-Pillar</button>
-        <button class="btn ${yMode === 'text_code' ? 'active' : ''}" data-mem-y="text_code">Text/Code</button>
-        <button class="btn ${yMode === 'coding' ? 'active' : ''}" data-mem-y="coding">Coding</button>
-        <button class="btn ${yMode === 'data_ctx' ? 'active' : ''}" data-mem-y="data_ctx">Data &amp; Ctx</button>
-        <button class="btn ${yMode === 'agent' ? 'active' : ''}" data-mem-y="agent">Agent</button>
-        <button class="btn ${yMode === 'vision_gui' ? 'active' : ''}" data-mem-y="vision_gui">Vision &amp; GUI</button>
-        <button class="btn ${yMode === 'c1_speed' ? 'active' : ''}" data-mem-y="c1_speed">Speed</button>
-      </div>
       <div class="ctrl-group">
         <span class="ctrl-lbl">X:</span>
         <button class="btn ${memoryBasis === 'range' ? 'active' : ''}" data-mem-basis="range">Weights -> Peak</button>
@@ -1559,26 +2044,30 @@ function renderMemory(forcedY) {
         <button class="btn ${useLog ? 'active' : ''}" id="btnMemScale">${useLog ? 'Scale: Log2' : 'Scale: Linear'}</button>
         ${canShared && !isSpeed ? `<button class="btn ${scoreScope === 'shared' ? 'active' : ''}" id="btnMemShared">${scoreScope === 'shared' ? 'Shared Only: ON' : 'Shared Only: OFF'}</button>` : ''}
         <select class="ctrl-select" id="memHwSel">${hwOpts}</select>
+        ${speedToggle}
       </div>
     </div>
-    <div class="panel">
-      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
-        ${gridY}${tierLines}${xAxisTicks}${frontierSvg}${nodesSvg}
-        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xAxisTitle)}</text>
-      </svg>
-      <div class="${legendCols}" style="margin-top:12px;gap:8px;">${legendItems}</div>
+  `;
+
+  return `
+    <div class="stage-head">
+      <h1 class="stage-title">${title}</h1>
+      <div class="stage-meta" id="stageMetaY">Y: ${esc(yLabel)} | ${scoreScope === 'shared' ? sharedLabelText(sm) : 'All scored checks'} | Upper-left = Pareto optimal</div>
     </div>
-    <div class="inspector interactive-only" id="memDetail">Click any model point or legend card above to inspect loaded weights, peak memory, per-pillar breakdown, and budget stop counts.</div>
+    ${sliceBanner}
+    ${isSpeed ? '' : renderWeightControlsHtml('')}
+    ${axisControls}
+    <div id="weightBodyMount">${renderMemoryBody(forcedY)}</div>
   `;
 }
 
-function renderHeatmap() {
+function renderHeatmapBody() {
   const runs = [...(DATA.runs || [])];
-  const sm = DATA.shared_meta || { shared_cases: 0, union_cases: 0, shared_checks: 0, union_checks: 0, mismatched: false };
-  const canShared = runs.length >= 2 && Number(sm.shared_cases || 0) > 0;
-  if (!canShared) scoreScope = 'all';
+  const { norm } = normalizedTrackWeights();
+  const weightedLbl = activeScoreTitle();
 
   const pillarCols = [
+    ['weighted', weightedLbl],
     ['four_pillar', '4-Pillar Avg'],
     ['text_code', 'Text/Code (3P)'],
     ['pil:coding', 'Coding'],
@@ -1596,7 +2085,7 @@ function renderHeatmap() {
     return g && g.checks_total > 0;
   }));
   const trackCols = [
-    ['four_pillar', '4-Pillar'],
+    ['weighted', weightedLbl],
     ...presentTracks.map(t => ['trk:' + t, trackLabel(t)]),
   ];
   const cols = heatmapMode === 'pillars' ? pillarCols : trackCols;
@@ -1604,6 +2093,10 @@ function renderHeatmap() {
   const valFor = (r, key) => {
     if (key === 'memory') return typeof r.weights_gb === 'number' ? -r.weights_gb : -9999;
     const rv = runView(r);
+    if (key === 'weighted') {
+      const wv = weightedTrackScore(rv);
+      return typeof wv === 'number' ? wv : -1;
+    }
     if (key === 'four_pillar') return typeof rv.composites.four_pillar_pct === 'number' ? rv.composites.four_pillar_pct : -1;
     if (key === 'text_code') return typeof rv.composites.text_code_pct === 'number' ? rv.composites.text_code_pct : -1;
     if (key.startsWith('pil:')) {
@@ -1623,14 +2116,27 @@ function renderHeatmap() {
   const showMemCol = CAPS.has_memory;
   const memHead = showMemCol ? `<th data-sort="memory">Memory${sortCol === 'memory' ? ' v' : ''}</th>` : '';
   const capHead = heatmapMode === 'pillars' ? '<th>Cap Stops</th>' : '';
-  const headHtml = memHead + cols.map(([k, lbl]) =>
-    `<th data-sort="${k}">${esc(lbl)}${sortCol === k ? ' v' : ''}</th>`
-  ).join('') + capHead;
+  const headHtml = memHead + cols.map(([k, lbl]) => {
+    if (k.startsWith('trk:')) {
+      const tname = k.slice(4);
+      const w = Number(norm[tname] || 0);
+      const dim = w <= 0 ? ' class="dim-col"' : '';
+      const wTag = w > 0 ? `${Math.round(w * 100)}%` : 'off';
+      const wCol = w > 0 ? '#38bdf8' : '#64748b';
+      return `<th${dim} data-sort="${k}">${esc(lbl)}${sortCol === k ? ' v' : ''}<br><span style="font-size:10px;color:${wCol};">${wTag}</span></th>`;
+    }
+    return `<th data-sort="${k}">${esc(lbl)}${sortCol === k ? ' v' : ''}</th>`;
+  }).join('') + capHead;
 
   const rowsHtml = runs.map((r, idx) => {
     const rv = runView(r);
     const origIdx = (DATA.runs || []).indexOf(r);
     const cells = cols.map(([k]) => {
+      if (k === 'weighted') {
+        const v = weightedTrackScore(rv);
+        if (typeof v !== 'number') return `<td><span class="cell-pill" style="${heatStyle(null)}">n/a</span></td>`;
+        return `<td title="${esc(weightSummaryText())}"><span class="cell-pill" style="${heatStyle(v)}">${v.toFixed(1)}%</span></td>`;
+      }
       if (k === 'four_pillar' || k === 'text_code') {
         const v = k === 'four_pillar' ? rv.composites.four_pillar_pct : rv.composites.text_code_pct;
         if (typeof v !== 'number') return `<td><span class="cell-pill" style="${heatStyle(null)}">n/a</span></td>`;
@@ -1645,10 +2151,11 @@ function renderHeatmap() {
       }
       const tname = k.slice(4);
       const g = (rv.tracks || {})[tname];
-      if (!g || !g.checks_total) return `<td><span class="cell-pill" style="${heatStyle(null)}">n/a</span></td>`;
+      const dim = Number(norm[tname] || 0) <= 0 ? ' class="dim-col"' : '';
+      if (!g || !g.checks_total) return `<td${dim}><span class="cell-pill" style="${heatStyle(null)}">n/a</span></td>`;
       const pct = (100 * g.checks_passed) / g.checks_total;
       const tip = `${trackLabel(tname)}: ${g.checks_passed}/${g.checks_total} checks (${pct.toFixed(1)}%) | Clean stops: ${g.clean_completions}/${g.total_scored}`;
-      return `<td title="${esc(tip)}"><span class="cell-pill" style="${heatStyle(pct)}">${pct.toFixed(0)}% (${g.checks_passed}/${g.checks_total})</span></td>`;
+      return `<td${dim} title="${esc(tip)}"><span class="cell-pill" style="${heatStyle(pct)}">${pct.toFixed(0)}% (${g.checks_passed}/${g.checks_total})</span></td>`;
     }).join('');
 
     const memCell = showMemCol
@@ -1680,6 +2187,20 @@ function renderHeatmap() {
     </tr>`;
   }).join('');
 
+  return `<div class="table-wrap">
+    <table>
+      <thead><tr><th>Model &amp; Stack</th>${headHtml}</tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  </div>`;
+}
+
+function renderHeatmap() {
+  const runs = DATA.runs || [];
+  const sm = DATA.shared_meta || { shared_cases: 0, union_cases: 0, shared_checks: 0, union_checks: 0, mismatched: false };
+  const canShared = runs.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
   const mismatchBanner = sm.mismatched && runs.length >= 2
     ? `<div class="banner">Case sets differ across runs (${sharedLabelText(sm)} shared). ${scoreScope === 'shared' ? 'Showing strict shared-case intersection only.' : 'Switch to Shared Cases Only for strict apples-to-apples scoring.'}</div>`
     : '';
@@ -1687,21 +2208,17 @@ function renderHeatmap() {
   return `
     <div class="stage-head">
       <h1 class="stage-title">${IS_V04 ? 'StackBench v0.4 Scoreboard' : 'Multi-Model Scoreboard'}</h1>
-      <div class="stage-meta">${runs.length} models | equal-weighted capability pillars | click any column header to sort</div>
+      <div class="stage-meta" id="stageMetaY">${runs.length} models | sorted by ${esc(activeScoreTitle())} | click any column header to sort</div>
     </div>
     ${mismatchBanner}
+    ${renderWeightControlsHtml('')}
     <div class="controls-row interactive-only">
-      <button class="btn ${heatmapMode === 'pillars' ? 'active' : ''}" id="btnModePillars">4 Capability Pillars</button>
+      <button class="btn ${heatmapMode === 'pillars' ? 'active' : ''}" id="btnModePillars">Capability Pillars</button>
       <button class="btn ${heatmapMode === 'tracks' ? 'active' : ''}" id="btnModeTracks">All Individual Tracks</button>
       ${canShared ? `<button class="btn ${scoreScope === 'all' ? 'active' : ''}" id="btnScopeAll">All Cases</button>
       <button class="btn ${scoreScope === 'shared' ? 'active' : ''}" id="btnScopeShared">Shared Only (${sharedLabelText(sm)})</button>` : ''}
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Model &amp; Stack</th>${headHtml}</tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-    </div>
+    <div id="weightBodyMount">${renderHeatmapBody()}</div>
   `;
 }
 
@@ -1788,17 +2305,13 @@ function renderPillars() {
   `;
 }
 
-function renderPareto() {
+function renderParetoBody() {
   const allRuns = DATA.runs || [];
   const hws = uniqueHardware();
   if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
   const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
-  const sm = DATA.shared_meta || { shared_cases: 0, shared_checks: 0, mismatched: false };
-  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
-  if (!canShared) scoreScope = 'all';
 
   const hasAllC1 = runs.length > 0 && runs.every(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
-  const hasAnyC1 = runs.some(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
   if (paretoX === 'c1' && !hasAllC1) paretoX = 'eval';
 
   const xMeta = {
@@ -1844,8 +2357,7 @@ function renderPareto() {
     .filter(Boolean);
 
   if (!rawPts.length) {
-    return `<div class="stage-head"><h1 class="stage-title">Quality vs Speed Frontier</h1></div>
-      <div class="empty-state">No throughput telemetry available for the selected X-axis metric.</div>`;
+    return `<div class="empty-state">No plotted points (enable at least one track above or check throughput telemetry).</div>`;
   }
 
   const { frontierIds, frontierPts } = computePareto(rawPts, xMeta.minX);
@@ -1922,6 +2434,31 @@ function renderPareto() {
     </div>`;
   }).join('');
 
+  return `
+    <div class="panel">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+        ${gridY}${xTicks}${frontierSvg}${nodes}
+        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xMeta.axis)}</text>
+      </svg>
+      <div class="grid-2" style="margin-top:12px;gap:8px;">${legendItems}</div>
+    </div>
+    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect weighted score, pillar scores, throughput metrics, and reasoning share.</div>
+  `;
+}
+
+function renderPareto() {
+  const allRuns = DATA.runs || [];
+  const hws = uniqueHardware();
+  if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
+  const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
+  const sm = DATA.shared_meta || { shared_cases: 0, shared_checks: 0, mismatched: false };
+  const canShared = allRuns.length >= 2 && Number(sm.shared_cases || 0) > 0;
+  if (!canShared) scoreScope = 'all';
+
+  const hasAllC1 = runs.length > 0 && runs.every(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
+  const hasAnyC1 = runs.some(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
+  if (paretoX === 'c1' && !hasAllC1) paretoX = 'eval';
+
   const hwOpts = ['all', ...hws].map(h => `<option value="${esc(h)}" ${hwFilter === h ? 'selected' : ''}>${h === 'all' ? 'All Hardware (Full-Stack)' : h}</option>`).join('');
   const mixedHw = hwFilter === 'all' && hws.length > 1;
   const yLabel = yMetricLabel(paretoY);
@@ -1932,19 +2469,11 @@ function renderPareto() {
   return `
     <div class="stage-head">
       <h1 class="stage-title">Quality vs Speed Frontier${mixedHw ? ' (Full-Stack)' : ''}</h1>
-      <div class="stage-meta">Y: ${yLabel} | Bubble size: reasoning token share</div>
+      <div class="stage-meta" id="stageMetaY">Y: ${esc(yLabel)} | Bubble size: reasoning token share</div>
     </div>
     ${hwBanner}
+    ${renderWeightControlsHtml('')}
     <div class="controls-row interactive-only">
-      <div class="ctrl-group">
-        <span class="ctrl-lbl">Y:</span>
-        <button class="btn ${paretoY === 'four_pillar' ? 'active' : ''}" data-par-y="four_pillar">4-Pillar</button>
-        <button class="btn ${paretoY === 'text_code' ? 'active' : ''}" data-par-y="text_code">Text/Code</button>
-        <button class="btn ${paretoY === 'coding' ? 'active' : ''}" data-par-y="coding">Coding</button>
-        <button class="btn ${paretoY === 'data_ctx' ? 'active' : ''}" data-par-y="data_ctx">Data &amp; Ctx</button>
-        <button class="btn ${paretoY === 'agent' ? 'active' : ''}" data-par-y="agent">Agent</button>
-        <button class="btn ${paretoY === 'vision_gui' ? 'active' : ''}" data-par-y="vision_gui">Vision &amp; GUI</button>
-      </div>
       <div class="ctrl-group">
         <span class="ctrl-lbl">X:</span>
         ${hasAnyC1 ? `<button class="btn ${paretoX === 'c1' ? 'active' : ''}" data-par-x="c1">c=1 tok/s</button>` : ''}
@@ -1958,14 +2487,7 @@ function renderPareto() {
         <select class="ctrl-select" id="paretoHwSel">${hwOpts}</select>
       </div>
     </div>
-    <div class="panel">
-      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
-        ${gridY}${xTicks}${frontierSvg}${nodes}
-        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xMeta.axis)}</text>
-      </svg>
-      <div class="grid-2" style="margin-top:12px;gap:8px;">${legendItems}</div>
-    </div>
-    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect pillar scores, throughput metrics, and reasoning share.</div>
+    <div id="weightBodyMount">${renderParetoBody()}</div>
   `;
 }
 
@@ -2238,10 +2760,12 @@ function showMemDetail(idx) {
   const spd = typeof ps.c1_decode_tok_s === 'number'
     ? `${ps.c1_decode_tok_s.toFixed(1)} tok/s (c=1)`
     : (typeof r.overall.median_decode_tok_s === 'number' ? `${r.overall.median_decode_tok_s.toFixed(1)} tok/s (eval)` : 'n/a');
+  const wScore = weightedTrackScore(rv);
+  const wScoreStr = typeof wScore === 'number' ? `${wScore.toFixed(1)}%` : 'n/a';
   el.textContent =
     `${r.label} (${r.hardware_profile}, ${r.engine} / ${r.quant}, KV: ${r.kv_quant || 'unspecified'})\n` +
     `Memory: ${wStr} weights -> ${pStr} peak (${delta} KV/runtime) | Speed: ${spd}\n` +
-    `4-Pillar: ${rv.composites.four_pillar_pct ?? 'n/a'}% | Text/Code (3P): ${rv.composites.text_code_pct ?? 'n/a'}% | ${pLine}\n` +
+    `${activeScoreTitle()}: ${wScoreStr} | 4-Pillar: ${rv.composites.four_pillar_pct ?? 'n/a'}% | Text/Code (3P): ${rv.composites.text_code_pct ?? 'n/a'}% | ${pLine}\n` +
     `Budget/Cap Stops: ${formatStopSummary(r)}`;
 }
 
@@ -2256,9 +2780,11 @@ function showParetoDetail(idx) {
   const pLine = PILLAR_META
     .map(pm => `${pm.label}: ${pils[pm.key] ? pils[pm.key].score_pct.toFixed(1) + '%' : 'n/a'}`)
     .join(' | ');
+  const wScore = weightedTrackScore(rv);
+  const wScoreStr = typeof wScore === 'number' ? `${wScore.toFixed(1)}%` : 'n/a';
   el.textContent =
     `${r.label} (${r.hardware_profile}, ${r.engine} / ${r.quant})\n` +
-    `4-Pillar: ${rv.composites.four_pillar_pct ?? 'n/a'}% | Text/Code (3P): ${rv.composites.text_code_pct ?? 'n/a'}% | ${pLine}\n` +
+    `${activeScoreTitle()}: ${wScoreStr} | 4-Pillar: ${rv.composites.four_pillar_pct ?? 'n/a'}% | Text/Code (3P): ${rv.composites.text_code_pct ?? 'n/a'}% | ${pLine}\n` +
     `Perf c=1: ${ps.c1_decode_tok_s ?? 'n/a'} tok/s | Eval Load: ${Number(r.overall.median_decode_tok_s || 0).toFixed(1)} tok/s | Reasoning: ${(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}%`;
 }
 
@@ -2337,6 +2863,11 @@ function render() {
 
   if (activeView === 'memory' || activeView === 'memory_speed') {
     const forced = activeView === 'memory_speed' ? 'c1_speed' : null;
+    const bindMemNodes = () => {
+      stage.querySelectorAll('.mem-node, .legend-card').forEach(node => {
+        node.onclick = () => showMemDetail(Number(node.dataset.idx));
+      });
+    };
     stage.innerHTML = renderMemory(forced);
     const hwSel = document.getElementById('memHwSel');
     if (hwSel) hwSel.onchange = e => { hwFilter = e.target.value; render(); };
@@ -2354,22 +2885,38 @@ function render() {
     };
     const bSh = document.getElementById('btnMemShared');
     if (bSh) bSh.onclick = () => { scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); };
-    stage.querySelectorAll('.mem-node, .legend-card').forEach(node => {
-      node.onclick = () => showMemDetail(Number(node.dataset.idx));
+    bindWeightEvents(() => {
+      const mount = document.getElementById('weightBodyMount');
+      if (mount) mount.innerHTML = renderMemoryBody(forced);
+      const sm = DATA.shared_meta || {};
+      const metaEl = document.getElementById('stageMetaY');
+      if (metaEl) metaEl.textContent = `Y: ${yMetricLabel(forced || memoryY)} | ${scoreScope === 'shared' ? sharedLabelText(sm) : 'All scored checks'} | Upper-left = Pareto optimal`;
+      bindMemNodes();
     });
+    bindMemNodes();
   } else if (activeView === 'heatmap') {
+    const bindSortHeaders = () => {
+      stage.querySelectorAll('th[data-sort]').forEach(th => {
+        th.onclick = () => { sortCol = th.dataset.sort; render(); };
+      });
+    };
     stage.innerHTML = renderHeatmap();
-    stage.querySelectorAll('th[data-sort]').forEach(th => {
-      th.onclick = () => { sortCol = th.dataset.sort; render(); };
-    });
+    bindSortHeaders();
     const bP = document.getElementById('btnModePillars');
     const bT = document.getElementById('btnModeTracks');
     const bAll = document.getElementById('btnScopeAll');
     const bSh = document.getElementById('btnScopeShared');
-    if (bP) bP.onclick = () => { heatmapMode = 'pillars'; if (sortCol.startsWith('trk:')) sortCol = 'four_pillar'; render(); };
-    if (bT) bT.onclick = () => { heatmapMode = 'tracks'; if (sortCol.startsWith('pil:')) sortCol = 'four_pillar'; render(); };
+    if (bP) bP.onclick = () => { heatmapMode = 'pillars'; if (sortCol.startsWith('trk:')) sortCol = 'weighted'; render(); };
+    if (bT) bT.onclick = () => { heatmapMode = 'tracks'; if (sortCol.startsWith('pil:')) sortCol = 'weighted'; render(); };
     if (bAll) bAll.onclick = () => { scoreScope = 'all'; render(); };
     if (bSh) bSh.onclick = () => { scoreScope = 'shared'; render(); };
+    bindWeightEvents(() => {
+      const mount = document.getElementById('weightBodyMount');
+      if (mount) mount.innerHTML = renderHeatmapBody();
+      const metaEl = document.getElementById('stageMetaY');
+      if (metaEl) metaEl.textContent = `${(DATA.runs || []).length} models | sorted by ${activeScoreTitle()} | click any column header to sort`;
+      bindSortHeaders();
+    });
   } else if (activeView === 'pillars') {
     stage.innerHTML = renderPillars();
     const bAll = document.getElementById('btnPilAll');
@@ -2377,20 +2924,27 @@ function render() {
     if (bAll) bAll.onclick = () => { scoreScope = 'all'; render(); };
     if (bSh) bSh.onclick = () => { scoreScope = 'shared'; render(); };
   } else if (activeView === 'pareto') {
+    const bindParetoNodes = () => {
+      stage.querySelectorAll('.pt-node, .legend-card').forEach(node => {
+        node.onclick = () => showParetoDetail(Number(node.dataset.idx));
+      });
+    };
     stage.innerHTML = renderPareto();
     const hwSel = document.getElementById('paretoHwSel');
     if (hwSel) hwSel.onchange = e => { hwFilter = e.target.value; render(); };
-    stage.querySelectorAll('[data-par-y]').forEach(btn => {
-      btn.onclick = () => { paretoY = btn.dataset.parY; render(); };
-    });
     stage.querySelectorAll('[data-par-x]').forEach(btn => {
       btn.onclick = () => { paretoX = btn.dataset.parX; render(); };
     });
     const bPS = document.getElementById('btnParetoShared');
     if (bPS) bPS.onclick = () => { scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); };
-    stage.querySelectorAll('.pt-node, .legend-card').forEach(node => {
-      node.onclick = () => showParetoDetail(Number(node.dataset.idx));
+    bindWeightEvents(() => {
+      const mount = document.getElementById('weightBodyMount');
+      if (mount) mount.innerHTML = renderParetoBody();
+      const metaEl = document.getElementById('stageMetaY');
+      if (metaEl) metaEl.textContent = `Y: ${yMetricLabel(paretoY)} | Bubble size: reasoning token share`;
+      bindParetoNodes();
     });
+    bindParetoNodes();
   } else if (activeView === 'contention') {
     stage.innerHTML = renderContention();
     const hwSel = document.getElementById('perfHwSel');

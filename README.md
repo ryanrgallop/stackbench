@@ -34,6 +34,19 @@ Every v0.4 quality track enforces default per-turn token caps, cumulative per-ca
 
 Cases hitting a token or wall-clock cap fail cleanly (`checks_passed = 0`). Use `stackbench apply-budgets <run_dir>... [--dry-run]` to enforce the same budgets retrospectively on prior runs (preserving original verdicts in `details.pre_budget_verdict`).
 
+### v0.4 Composite Weighting (`Task-Depth`)
+
+Because v0.4 tracks span from 60-minute multi-step Docker engineering tasks to single-shot visual click localization, the default headline composite (`Task-Depth`) weights each track by task complexity across four tiers (normalized over scored tracks):
+
+| Tier | Weight | Tracks |
+|---|---:|---|
+| Multi-step engineering | 20% each | `terminal_bench`, `anchor` (Polyglot) |
+| Long-horizon workflows | 15% each | `webarena`, `longbench_v2` |
+| Multi-turn tool & safety | 10% each | `bfcl`, `agentdojo` |
+| Single-shot visual perception | 5% each | `image_reading` (ChartQAPro), `gui_grounding` |
+
+`report.html` also exposes `Equal Pillars (4P)`, `Equal Tracks`, `Text & Code`, and single-pillar presets alongside per-track toggles and weight sliders (`Tune Tracks`) that recompute the Scoreboard and Pareto frontiers live and serialize custom weights into shareable URLs (`?w=...`).
+
 ### Legacy v0.3 Tracks (`--profile fast` / `--profile full` / `--track ...`)
 
 - `reso_pipeline`: Multi-milestone synthetic RESO Data Dictionary 2.0 ingestion, ledger, API, analytics, report, and auth engineering suite (60 hidden `pytest` checks).

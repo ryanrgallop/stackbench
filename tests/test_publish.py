@@ -154,6 +154,9 @@ def test_publish_bundle_and_cli(tmp_path: Path, capsys) -> None:
     assert find_leak_violations(bundle["report_html"]) == []
     assert "StackBench Report" in bundle["report_html"]
     assert "4-Pillar Avg" in bundle["report_html"]
+    assert "Tune Tracks" in bundle["report_html"]
+    assert "Task-Depth" in bundle["markdown"]
+    assert "task_depth_weights" in bundle["charts"]
     assert "Capability Pillars (Clean Checks)" in bundle["markdown"]
     assert "model-a" in bundle["markdown"]
     assert len(bundle["charts"]["runs"]) == 2
