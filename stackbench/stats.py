@@ -324,6 +324,7 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     ttfts: list[float] = []
     decode_rates: list[float] = []
+    case_times: list[float] = []
     total_completion = 0
     total_reasoning = 0
     total_prompt = 0
@@ -336,6 +337,8 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
             ttfts.append(float(tel["ttft_s"]))
         if isinstance(tel.get("decode_tok_s"), (int, float)):
             decode_rates.append(float(tel["decode_tok_s"]))
+        if isinstance(tel.get("total_s"), (int, float)) and float(tel["total_s"]) > 0:
+            case_times.append(float(tel["total_s"]))
         total_completion += int(tel.get("completion_tokens", 0) or 0)
         total_reasoning += int(tel.get("reasoning_tokens", 0) or 0)
         total_prompt += int(tel.get("prompt_tokens", 0) or 0)
@@ -346,6 +349,9 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
             markup_leaks += leaks
         malformed_tool_args += int(tel.get("malformed_tool_args", 0) or 0)
 
+    total_case_s = round(sum(case_times), 3)
+    median_case_s = _median_or_none(case_times)
+    total_tokens = total_prompt + total_completion
     reasoning_token_ratio = (
         (total_reasoning / total_completion) if total_completion > 0 else 0.0
     )
@@ -373,8 +379,11 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
         "unclean_count": unclean_count,
         "median_ttft_s": _median_or_none(ttfts),
         "median_decode_tok_s": _median_or_none(decode_rates),
+        "total_case_s": total_case_s,
+        "median_case_s": median_case_s,
         "total_prompt_tokens": total_prompt,
         "total_completion_tokens": total_completion,
+        "total_tokens": total_tokens,
         "total_reasoning_tokens": total_reasoning,
         "reasoning_token_ratio": reasoning_token_ratio,
         "edit_apply_error_rate": edit_apply_error_rate,

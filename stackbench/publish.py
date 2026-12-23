@@ -142,6 +142,7 @@ def build_publish_bundle(run_dirs: list[Path | str]) -> dict[str, Any]:
     shared_records_by_run, shared_meta = filter_shared_case_records(records_by_run)
     for entry, shared_recs in zip(entries, shared_records_by_run, strict=True):
         entry["shared_summary"] = summarize_records(shared_recs) if shared_meta["shared_cases"] > 0 else None
+        entry["shared_records"] = shared_recs if shared_meta["shared_cases"] > 0 else []
 
     _assign_display_labels(entries)
 
@@ -556,6 +557,11 @@ def _render_csv(entries: list[dict[str, Any]]) -> str:
         "ci_high",
         "median_ttft_s",
         "median_decode_tok_s",
+        "total_case_s",
+        "median_case_s",
+        "total_prompt_tokens",
+        "total_completion_tokens",
+        "total_tokens",
         "reasoning_token_ratio",
         "edit_apply_error_rate",
         "tokens_per_solved_task",
@@ -601,6 +607,11 @@ def _render_csv(entries: list[dict[str, Any]]) -> str:
                     "ci_high": round(ci_hi, 6),
                     "median_ttft_s": group["median_ttft_s"],
                     "median_decode_tok_s": group["median_decode_tok_s"],
+                    "total_case_s": group["total_case_s"],
+                    "median_case_s": group["median_case_s"],
+                    "total_prompt_tokens": group["total_prompt_tokens"],
+                    "total_completion_tokens": group["total_completion_tokens"],
+                    "total_tokens": group["total_tokens"],
                     "reasoning_token_ratio": round(group["reasoning_token_ratio"], 6),
                     "edit_apply_error_rate": round(group["edit_apply_error_rate"], 6),
                     "tokens_per_solved_task": group["tokens_per_solved_task"],

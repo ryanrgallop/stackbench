@@ -43,7 +43,9 @@ def _write_fake_run(run_dir: Path, run_id: str, model: str, passed_count: int) -
                 "checks_total": 1,
                 "telemetry": {
                     "ttft_s": 0.25,
+                    "total_s": 10.0 + i * 5.0,
                     "decode_tok_s": 42.0,
+                    "prompt_tokens": 400,
                     "completion_tokens": 120,
                     "reasoning_tokens": 30,
                 },
@@ -155,6 +157,13 @@ def test_publish_bundle_and_cli(tmp_path: Path, capsys) -> None:
     assert "StackBench Report" in bundle["report_html"]
     assert "4-Pillar Avg" in bundle["report_html"]
     assert "Tune Tracks" in bundle["report_html"]
+    assert "Case Time" in bundle["report_html"]
+    assert "Comp Tokens" in bundle["report_html"]
+    assert "Total Tokens" in bundle["report_html"]
+    assert bundle["charts"]["runs"][0]["overall"]["total_case_s"] == 70.0
+    assert bundle["charts"]["runs"][0]["overall"]["median_case_s"] == 17.5
+    assert bundle["charts"]["runs"][0]["overall"]["total_tokens"] == 2080
+    assert bundle["report_data"]["runs"][0]["case_times_by_track"]["agent"] == [10.0, 15.0, 20.0, 25.0]
     assert "Task-Depth" in bundle["markdown"]
     assert "task_depth_weights" in bundle["charts"]
     assert "Capability Pillars (Clean Checks)" in bundle["markdown"]

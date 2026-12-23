@@ -45,6 +45,7 @@ def test_summarize_separates_infra_errors_and_computes_efficiency() -> None:
             "edit_apply_attempts": 4,
             "telemetry": {
                 "ttft_s": 0.2,
+                "total_s": 12.5,
                 "decode_tok_s": 50.0,
                 "prompt_tokens": 500,
                 "completion_tokens": 200,
@@ -64,6 +65,7 @@ def test_summarize_separates_infra_errors_and_computes_efficiency() -> None:
             "edit_apply_attempts": 1,
             "telemetry": {
                 "ttft_s": 0.4,
+                "total_s": 27.5,
                 "decode_tok_s": 40.0,
                 "prompt_tokens": 600,
                 "completion_tokens": 300,
@@ -92,6 +94,9 @@ def test_summarize_separates_infra_errors_and_computes_efficiency() -> None:
     assert math.isclose(ov["tokens_per_passed_check"], 125.0)
     assert math.isclose(ov["median_ttft_s"], 0.3)
     assert math.isclose(ov["median_decode_tok_s"], 45.0)
+    assert math.isclose(ov["total_case_s"], 40.0)
+    assert math.isclose(ov["median_case_s"], 20.0)
+    assert ov["total_tokens"] == 1600
 
 
 def test_compare_runs_warns_on_version_mismatch() -> None:

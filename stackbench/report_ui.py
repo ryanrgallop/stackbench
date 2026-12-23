@@ -20,6 +20,9 @@ _CARD_VIEWS: tuple[str, ...] = (
     "heatmap",
     "pillars",
     "pareto",
+    "case_time",
+    "comp_tokens",
+    "total_tokens",
     "memory_speed",
     "contention",
     "swimlane",
@@ -235,13 +238,30 @@ def extract_report_details(
         }
 
         stop_counts: Counter[str] = Counter()
+        case_times_by_track: dict[str, list[float]] = {}
         for rec in recs:
             tr = str(rec.get("track") or "")
             if tr == "perf":
                 continue
             all_tracks_seen.add(tr)
-            if int(rec.get("repeat") or 0) == 0 and rec.get("status") in ("pass", "fail"):
-                stop_counts[str(rec.get("stop_reason") or "completed")] += 1
+            if rec.get("status") in ("pass", "fail"):
+                if int(rec.get("repeat") or 0) == 0:
+                    stop_counts[str(rec.get("stop_reason") or "completed")] += 1
+                ts = (rec.get("telemetry") or {}).get("total_s")
+                if isinstance(ts, (int, float)) and float(ts) > 0:
+                    case_times_by_track.setdefault(tr, []).append(round(float(ts), 1))
+
+        shared_case_times_by_track: dict[str, list[float]] | None = None
+        shared_recs = entry.get("shared_records")
+        if shared and isinstance(shared_recs, list):
+            shared_case_times_by_track = {}
+            for rec in shared_recs:
+                tr = str(rec.get("track") or "")
+                if tr == "perf" or rec.get("status") not in ("pass", "fail"):
+                    continue
+                ts = (rec.get("telemetry") or {}).get("total_s")
+                if isinstance(ts, (int, float)) and float(ts) > 0:
+                    shared_case_times_by_track.setdefault(tr, []).append(round(float(ts), 1))
 
         runs_out.append(
             {
@@ -262,10 +282,12 @@ def extract_report_details(
                 "tracks": summary["tracks"],
                 "pillars": summary.get("pillars") or {},
                 "composites": summary.get("composites") or {},
+                "case_times_by_track": case_times_by_track,
                 "shared_overall": (shared["overall"] if shared else None),
                 "shared_tracks": (shared["tracks"] if shared else None),
                 "shared_pillars": (shared.get("pillars") if shared else None),
                 "shared_composites": (shared.get("composites") if shared else None),
+                "shared_case_times_by_track": shared_case_times_by_track,
                 "agent_severity": summary.get("agent_severity") or {},
                 "perf": entry["perf"],
                 "perf_summary": perf_summary,
@@ -1227,8 +1249,9 @@ let sortCol = 'weighted';
 let scoreScope = params.get('scope') === 'shared' ? 'shared' : 'all';
 let heatmapMode = 'pillars';
 let hwFilter = 'all';
-let paretoX = 'c1';
+let paretoX = params.get('x') || 'c1';
 let paretoY = params.get('y') || 'weighted';
+let paretoScale = params.get('pscale') || 'linear';
 let memoryY = params.get('y') || 'weighted';
 let memoryScale = params.get('scale') || 'auto';
 let memoryBasis = params.get('basis') || 'range';
@@ -1531,6 +1554,8 @@ function bindWeightEvents(onBodyRefresh) {
       qs.delete('preset');
       qs.set('view', activeView);
       qs.set('w', parts.join(','));
+      if (activeView === 'pareto' && paretoX) qs.set('x', paretoX);
+      else qs.delete('x');
       if (scoreScope === 'shared') qs.set('scope', 'shared');
       else qs.delete('scope');
       const url = `${window.location.origin}${window.location.pathname}?${qs.toString()}`;
@@ -1594,6 +1619,7 @@ function runView(r) {
       tracks: r.shared_tracks || {},
       pillars: r.shared_pillars || {},
       composites: r.shared_composites || {},
+      case_times_by_track: r.shared_case_times_by_track || {},
     };
   }
   return {
@@ -1601,6 +1627,7 @@ function runView(r) {
     tracks: r.tracks || {},
     pillars: r.pillars || {},
     composites: r.composites || {},
+    case_times_by_track: r.case_times_by_track || {},
   };
 }
 
@@ -1678,11 +1705,15 @@ function computePareto(points, minimizeX) {
 
 function placeLabels(nodes, boxW, boxH, minX, maxX, minY, maxY) {
   const placed = [];
-  const rectsOverlap = (a, b) => !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
+  const overlapArea = (a, b) => {
+    const ox = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+    const oy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+    return ox * oy;
+  };
   const sorted = [...nodes].sort((a, b) => b.yVal - a.yVal || a.cx - b.cx);
 
   for (const n of sorted) {
-    const estW = Math.min(230, Math.max(120, n.shortLabel.length * 7.2 + 16));
+    const estW = Math.min(280, Math.max(120, n.shortLabel.length * 7.4 + 18));
     const estH = 30;
     const myR = (n.rad || 12) + 6;
     const rightAnchor = n.px !== undefined ? Math.max(n.cx, n.px) : n.cx;
@@ -1691,14 +1722,20 @@ function placeLabels(nodes, boxW, boxH, minX, maxX, minY, maxY) {
       { x1: rightAnchor + myR + 4, y1: n.cy - estH / 2, anchor: 'start' },
       { x1: n.cx - myR - estW - 4, y1: n.cy - estH / 2, anchor: 'end' },
       { x1: n.cx - estW / 2, y1: n.cy + myR + 6, anchor: 'middle' },
+      { x1: n.cx - estW + myR, y1: n.cy - myR - estH - 4, anchor: 'end' },
+      { x1: n.cx - myR, y1: n.cy - myR - estH - 4, anchor: 'start' },
+      { x1: n.cx - estW + myR, y1: n.cy + myR + 6, anchor: 'end' },
+      { x1: n.cx - myR, y1: n.cy + myR + 6, anchor: 'start' },
       { x1: rightAnchor + myR + 4, y1: n.cy - myR - estH, anchor: 'start' },
       { x1: rightAnchor + myR + 4, y1: n.cy + myR - 2, anchor: 'start' },
       { x1: n.cx - myR - estW - 4, y1: n.cy - myR - estH, anchor: 'end' },
       { x1: n.cx - myR - estW - 4, y1: n.cy + myR - 2, anchor: 'end' },
-      { x1: n.cx - estW / 2, y1: n.cy - myR - estH - 28, anchor: 'middle' },
-      { x1: n.cx - estW / 2, y1: n.cy + myR + 30, anchor: 'middle' },
+      { x1: n.cx - estW / 2, y1: n.cy - myR - estH - 30, anchor: 'middle' },
+      { x1: n.cx - estW / 2, y1: n.cy + myR + 32, anchor: 'middle' },
     ];
     let chosen = null;
+    let bestFallback = null;
+    let bestPenalty = Infinity;
     for (const c of candidates) {
       let x1 = c.x1;
       let x2 = x1 + estW;
@@ -1716,31 +1753,43 @@ function placeLabels(nodes, boxW, boxH, minX, maxX, minY, maxY) {
       }
       if (y1 < minY || y2 > maxY) continue;
       const box = { x1: x1 - 4, y1: y1 - 3, x2: x2 + 4, y2: y2 + 3 };
-      const hitsNode = nodes.some(o => {
+      const nodePenalty = nodes.reduce((acc, o) => {
         const padR = (o.rad || 12) + 4;
-        const ox1 = o.cx - padR;
-        const ox2 = (o.px !== undefined ? Math.max(o.cx, o.px) : o.cx) + padR;
-        const oy1 = o.cy - padR;
-        const oy2 = o.cy + padR;
-        return !(ox2 < box.x1 || ox1 > box.x2 || oy2 < box.y1 || oy1 > box.y2);
-      });
-      const hitsLabel = placed.some(p => rectsOverlap(box, p.box));
-      if (!hitsNode && !hitsLabel) {
-        const lx = c.anchor === 'start' ? x1 : (c.anchor === 'end' ? x2 : (x1 + x2) / 2);
-        chosen = { idx: n.idx, lx, ly: y1 + 12, anchor: c.anchor, box };
+        const obox = {
+          x1: o.cx - padR,
+          x2: (o.px !== undefined ? Math.max(o.cx, o.px) : o.cx) + padR,
+          y1: o.cy - padR,
+          y2: o.cy + padR,
+        };
+        return acc + overlapArea(box, obox) * 3;
+      }, 0);
+      const labelPenalty = placed.reduce((acc, p) => acc + overlapArea(box, p.box) * 2, 0);
+      const lx = c.anchor === 'start' ? x1 : (c.anchor === 'end' ? x2 : (x1 + x2) / 2);
+      const entry = { idx: n.idx, lx, ly: y1 + 12, anchor: c.anchor, box };
+      if (nodePenalty === 0 && labelPenalty === 0) {
+        chosen = entry;
         break;
+      }
+      const penalty = nodePenalty + labelPenalty;
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        bestFallback = entry;
       }
     }
     if (!chosen) {
-      const x1 = Math.max(minX, Math.min(maxX - estW, rightAnchor + myR + 6));
-      const y1 = Math.max(minY, Math.min(maxY - estH, n.cy - myR - estH - 4));
-      chosen = {
-        idx: n.idx,
-        lx: x1,
-        ly: y1 + 12,
-        anchor: 'start',
-        box: { x1: x1 - 4, y1: y1 - 3, x2: x1 + estW + 4, y2: y1 + estH + 3 },
-      };
+      if (bestFallback) {
+        chosen = bestFallback;
+      } else {
+        const x1 = Math.max(minX, Math.min(maxX - estW, rightAnchor + myR + 6));
+        const y1 = Math.max(minY, Math.min(maxY - estH, n.cy - myR - estH - 4));
+        chosen = {
+          idx: n.idx,
+          lx: x1,
+          ly: y1 + 12,
+          anchor: 'start',
+          box: { x1: x1 - 4, y1: y1 - 3, x2: x1 + estW + 4, y2: y1 + estH + 3 },
+        };
+      }
     }
     placed.push(chosen);
   }
@@ -2305,41 +2354,210 @@ function renderPillars() {
   `;
 }
 
-function renderParetoBody() {
+function enabledTrackStats(rv) {
+  const { tracks, norm } = normalizedTrackWeights();
+  let totalCaseS = 0;
+  let totalComp = 0;
+  let totalPrompt = 0;
+  let totalReason = 0;
+  let checksPassed = 0;
+  let checksTotal = 0;
+  const caseTimes = [];
+  const ctMap = rv.case_times_by_track || {};
+  tracks.forEach(t => {
+    if (Number(norm[t] || 0) <= 0) return;
+    const g = (rv.tracks || {})[t];
+    if (!g || Number(g.checks_total || 0) <= 0) return;
+    totalCaseS += Number(g.total_case_s || 0);
+    totalComp += Number(g.total_completion_tokens || 0);
+    totalPrompt += Number(g.total_prompt_tokens || 0);
+    totalReason += Number(g.total_reasoning_tokens || 0);
+    checksPassed += Number(g.checks_passed || 0);
+    checksTotal += Number(g.checks_total || 0);
+    const arr = ctMap[t];
+    if (Array.isArray(arr)) {
+      arr.forEach(v => { if (typeof v === 'number' && v > 0) caseTimes.push(v); });
+    }
+  });
+  let medianCaseS = null;
+  if (caseTimes.length > 0) {
+    caseTimes.sort((a, b) => a - b);
+    const mid = Math.floor(caseTimes.length / 2);
+    medianCaseS = caseTimes.length % 2 === 1
+      ? caseTimes[mid]
+      : (caseTimes[mid - 1] + caseTimes[mid]) / 2;
+  } else if (typeof (rv.overall || {}).median_case_s === 'number') {
+    medianCaseS = rv.overall.median_case_s;
+  }
+  const totalTokens = totalPrompt + totalComp;
+  const reasoningPct = totalComp > 0
+    ? (100 * totalReason) / totalComp
+    : Number((rv.overall || {}).reasoning_token_ratio || 0) * 100;
+  return {
+    totalCaseS,
+    medianCaseS,
+    totalComp,
+    totalPrompt,
+    totalTokens,
+    totalReason,
+    reasoningPct,
+    checksPassed,
+    checksTotal,
+    tokensPerPassedCheck: checksPassed > 0 ? totalComp / checksPassed : null,
+  };
+}
+
+function fmtDuration(sec) {
+  if (sec >= 3600) return `${(sec / 3600).toFixed(1)}h`;
+  if (sec >= 120) return `${(sec / 60).toFixed(1)}m`;
+  return `${sec.toFixed(1)}s`;
+}
+
+function fmtDurationTick(sec, maxSec) {
+  if (maxSec >= 3600) return `${(sec / 3600).toFixed(maxSec >= 36000 ? 0 : 1)}h`;
+  if (maxSec >= 120) return `${Math.round(sec / 60)}m`;
+  return `${Math.round(sec)}s`;
+}
+
+function fmtTokens(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 10e6 ? 1 : 2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 100e3 ? 0 : 1)}k`;
+  return `${Math.round(n)}`;
+}
+
+function fmtTokensTick(n, maxN) {
+  if (maxN >= 1e6) return `${(n / 1e6).toFixed(maxN >= 10e6 ? 0 : 1)}M`;
+  if (maxN >= 1e3) return `${Math.round(n / 1e3)}k`;
+  return `${Math.round(n)}`;
+}
+
+function paretoXMeta(mode) {
+  return {
+    case_time: {
+      axis: 'Cumulative Case Time across enabled tracks (lower is faster)',
+      unit: 'case time',
+      minX: true,
+      isTime: true,
+      isTokens: false,
+      title: 'Quality vs Cumulative Case Time',
+    },
+    median_case: {
+      axis: 'Median Case Time across enabled tracks (s, lower is faster)',
+      unit: 'median case',
+      minX: true,
+      isTime: true,
+      isTokens: false,
+      title: 'Quality vs Median Case Time',
+    },
+    comp_tokens: {
+      axis: 'Completion Tokens across enabled tracks (lower is more concise)',
+      unit: 'comp tok',
+      minX: true,
+      isTime: false,
+      isTokens: true,
+      title: 'Quality vs Completion Tokens',
+    },
+    total_tokens: {
+      axis: 'Total Tokens (Prompt + Completion) across enabled tracks (lower is cheaper)',
+      unit: 'total tok',
+      minX: true,
+      isTime: false,
+      isTokens: true,
+      title: 'Quality vs Total Tokens',
+    },
+    c1: {
+      axis: 'Isolated Single-Stream Decode (perf c=1, tok/s)',
+      unit: 'tok/s (c=1)',
+      minX: false,
+      isTime: false,
+      isTokens: false,
+      title: 'Quality vs Speed Frontier',
+    },
+    depth: {
+      axis: 'Isolated Depth Decode 8k-64k (perf c=1, tok/s)',
+      unit: 'tok/s (depth)',
+      minX: false,
+      isTime: false,
+      isTokens: false,
+      title: 'Quality vs Speed Frontier',
+    },
+    c4: {
+      axis: 'Concurrent Aggregate Throughput (perf c=4, tok/s)',
+      unit: 'tok/s (c=4 agg)',
+      minX: false,
+      isTime: false,
+      isTokens: false,
+      title: 'Quality vs Speed Frontier',
+    },
+    eval: {
+      axis: 'Eval-Load Median Decode Speed (tok/s)',
+      unit: 'tok/s (eval)',
+      minX: false,
+      isTime: false,
+      isTokens: false,
+      title: 'Quality vs Speed Frontier',
+    },
+    ttft: {
+      axis: 'Median TTFT (s, lower is faster)',
+      unit: 's TTFT',
+      minX: true,
+      isTime: true,
+      isTokens: false,
+      title: 'Quality vs TTFT Frontier',
+    },
+  }[mode] || {
+    axis: 'Decode Throughput (tok/s)',
+    unit: 'tok/s',
+    minX: false,
+    isTime: false,
+    isTokens: false,
+    title: 'Quality vs Speed Frontier',
+  };
+}
+
+function fmtParetoXVal(mode, v, withUnit) {
+  if (mode === 'case_time') return fmtDuration(v);
+  if (mode === 'median_case') return `${v.toFixed(v >= 100 ? 0 : 1)}s`;
+  if (mode === 'comp_tokens') return withUnit ? `${fmtTokens(v)} comp` : fmtTokens(v);
+  if (mode === 'total_tokens') return withUnit ? `${fmtTokens(v)} total` : fmtTokens(v);
+  if (mode === 'ttft') return `${v.toFixed(2)}s`;
+  return withUnit ? `${v.toFixed(1)} ${paretoXMeta(mode).unit}` : `${v.toFixed(1)} tok/s`;
+}
+
+function renderParetoBody(forcedX) {
   const allRuns = DATA.runs || [];
   const hws = uniqueHardware();
   if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
   const runs = hwFilter === 'all' ? allRuns : allRuns.filter(r => r.hardware_profile === hwFilter);
 
   const hasAllC1 = runs.length > 0 && runs.every(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
-  if (paretoX === 'c1' && !hasAllC1) paretoX = 'eval';
+  let xMode = forcedX || paretoX;
+  if (xMode === 'c1' && !hasAllC1) xMode = 'eval';
 
-  const xMeta = {
-    c1: { axis: 'Isolated Single-Stream Decode (perf c=1, tok/s)', unit: 'tok/s (c=1)', minX: false },
-    depth: { axis: 'Isolated Depth Decode 8k-64k (perf c=1, tok/s)', unit: 'tok/s (depth)', minX: false },
-    c4: { axis: 'Concurrent Aggregate Throughput (perf c=4, tok/s)', unit: 'tok/s (c=4 agg)', minX: false },
-    eval: { axis: 'Eval-Load Median Decode Speed (tok/s)', unit: 'tok/s (eval)', minX: false },
-    ttft: { axis: 'Median TTFT (s, lower is faster)', unit: 's TTFT', minX: true },
-  }[paretoX] || { axis: 'Decode Throughput (tok/s)', unit: 'tok/s', minX: false };
+  const xMeta = paretoXMeta(xMode);
 
-  const getX = r => {
+  const getX = (r, rv, st) => {
     const ps = r.perf_summary || {};
-    if (paretoX === 'c1') return ps.c1_decode_tok_s;
-    if (paretoX === 'depth') return ps.depth_decode_tok_s;
-    if (paretoX === 'c4') return ps.c4_aggregate_tok_s;
-    if (paretoX === 'eval') return r.overall.median_decode_tok_s;
+    if (xMode === 'case_time') return st.totalCaseS > 0 ? st.totalCaseS : null;
+    if (xMode === 'median_case') return typeof st.medianCaseS === 'number' && st.medianCaseS > 0 ? st.medianCaseS : null;
+    if (xMode === 'comp_tokens') return st.totalComp > 0 ? st.totalComp : null;
+    if (xMode === 'total_tokens') return st.totalTokens > 0 ? st.totalTokens : null;
+    if (xMode === 'c1') return ps.c1_decode_tok_s;
+    if (xMode === 'depth') return ps.depth_decode_tok_s;
+    if (xMode === 'c4') return ps.c4_aggregate_tok_s;
+    if (xMode === 'eval') return r.overall.median_decode_tok_s;
     return typeof ps.c1_ttft_s === 'number' ? ps.c1_ttft_s : r.overall.median_ttft_s;
   };
 
   const W = 1040, H = 400, padL = 62, padR = 34, padT = 28, padB = 46;
   const rawPts = runs
-    .map(r => [r, getX(r)])
-    .filter(([, xv]) => typeof xv === 'number' && xv > 0)
-    .map(([r, xv]) => {
+    .map(r => {
       const rv = runView(r);
+      const st = enabledTrackStats(rv);
+      const xv = getX(r, rv, st);
+      if (typeof xv !== 'number' || xv <= 0 || Number.isNaN(xv)) return null;
       const yVal = yMetricValue(rv, r, paretoY);
-      if (typeof yVal !== 'number') return null;
-      const reason = Number(r.overall.reasoning_token_ratio || 0) * 100;
+      if (typeof yVal !== 'number' || Number.isNaN(yVal)) return null;
       return {
         idx: allRuns.indexOf(r),
         label: r.label,
@@ -2350,24 +2568,60 @@ function renderParetoBody() {
         yVal,
         xVal: Number(xv),
         xRank: Number(xv),
-        reason,
+        reason: st.reasoningPct,
         color: COLORS[allRuns.indexOf(r) % COLORS.length],
       };
     })
     .filter(Boolean);
 
   if (!rawPts.length) {
-    return `<div class="empty-state">No plotted points (enable at least one track above or check throughput telemetry).</div>`;
+    return `<div class="empty-state">No plotted points (enable at least one track above or check run telemetry).</div>`;
   }
 
   const { frontierIds, frontierPts } = computePareto(rawPts, xMeta.minX);
   const pts = rawPts
     .map(p => ({ ...p, isFrontier: frontierIds.has(p.idx) }))
-    .sort((a, b) => b.yVal - a.yVal)
+    .sort((a, b) => b.yVal - a.yVal || (xMeta.minX ? a.xVal - b.xVal : b.xVal - a.xVal))
     .map((p, i) => ({ ...p, num: i + 1 }));
 
-  const minX = xMeta.minX ? Math.max(0, Math.min(...pts.map(p => p.xVal)) * 0.8) : 0;
-  const maxX = Math.max(1, ...pts.map(p => p.xVal)) * 1.15;
+  const minDataX = Math.min(...pts.map(p => p.xVal));
+  const maxDataX = Math.max(...pts.map(p => p.xVal));
+  const useLog = xMeta.minX && paretoScale === 'log' && maxDataX > minDataX;
+
+  let sx;
+  let xTicks = '';
+  if (useLog) {
+    const logMin = Math.log2(Math.max(1e-3, minDataX * 0.78));
+    const logMax = Math.log2(Math.max(minDataX * 1.5, maxDataX * 1.18));
+    sx = v => padL + ((Math.log2(Math.max(1e-3, v)) - logMin) / Math.max(0.25, logMax - logMin)) * (W - padL - padR);
+    xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {
+      const v = Math.pow(2, logMin + (logMax - logMin) * f);
+      let lbl;
+      if (xMode === 'case_time') lbl = fmtDurationTick(v, maxDataX);
+      else if (xMode === 'median_case') lbl = `${Math.round(v)}s`;
+      else if (xMode === 'comp_tokens' || xMode === 'total_tokens') lbl = fmtTokensTick(v, maxDataX);
+      else if (xMode === 'ttft') lbl = `${v.toFixed(2)}s`;
+      else lbl = `${Math.round(v)}`;
+      return `<line x1="${sx(v).toFixed(1)}" y1="${padT}" x2="${sx(v).toFixed(1)}" y2="${H - padB}" stroke="#19202e" />
+        <text x="${sx(v).toFixed(1)}" y="${H - padB + 18}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${lbl}</text>`;
+    }).join('');
+  } else {
+    const minX = 0;
+    const maxX = Math.max(1e-3, maxDataX) * 1.15;
+    sx = v => padL + ((v - minX) / Math.max(1e-6, maxX - minX)) * (W - padL - padR);
+    xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {
+      const v = minX + (maxX - minX) * f;
+      let lbl;
+      if (xMode === 'case_time') lbl = fmtDurationTick(v, maxX);
+      else if (xMode === 'median_case') lbl = `${Math.round(v)}s`;
+      else if (xMode === 'comp_tokens' || xMode === 'total_tokens') lbl = fmtTokensTick(v, maxX);
+      else if (xMode === 'ttft') lbl = `${v.toFixed(2)}s`;
+      else lbl = `${Math.round(v)}`;
+      return `<line x1="${sx(v).toFixed(1)}" y1="${padT}" x2="${sx(v).toFixed(1)}" y2="${H - padB}" stroke="#19202e" />
+        <text x="${sx(v).toFixed(1)}" y="${H - padB + 18}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${lbl}</text>`;
+    }).join('');
+  }
+
   const minDataY = Math.min(...pts.map(p => p.yVal));
   const maxDataY = Math.max(...pts.map(p => p.yVal));
   let minY = Math.max(0, Math.floor((minDataY - 8) / 10) * 10);
@@ -2377,7 +2631,6 @@ function renderParetoBody() {
     maxY = Math.min(100, maxY + 10);
   }
 
-  const sx = v => padL + ((v - minX) / Math.max(0.01, maxX - minX)) * (W - padL - padR);
   const sy = v => H - padB - ((v - minY) / Math.max(1, maxY - minY)) * (H - padT - padB);
 
   const yStep = maxY - minY <= 40 ? 10 : 20;
@@ -2390,15 +2643,25 @@ function renderParetoBody() {
     <text x="${padL - 10}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" fill="#8b95a9" font-size="11" font-family="monospace">${v}%</text>
   `).join('');
 
-  const xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => {
-    const v = minX + (maxX - minX) * f;
-    const lbl = paretoX === 'ttft' ? `${v.toFixed(2)}s` : `${Math.round(v)}`;
-    return `<line x1="${sx(v).toFixed(1)}" y1="${padT}" x2="${sx(v).toFixed(1)}" y2="${H - padB}" stroke="#19202e" />
-      <text x="${sx(v).toFixed(1)}" y="${H - padB + 18}" text-anchor="middle" fill="#8b95a9" font-size="11" font-family="monospace">${lbl}</text>`;
-  }).join('');
-
   let frontierSvg = '';
-  if (frontierPts.length >= 2) {
+  if (frontierPts.length >= 1 && xMeta.minX) {
+    const fCoords = frontierPts.map(p => ({ x: sx(p.xVal), y: sy(p.yVal) }));
+    const rightEdge = W - padR;
+    const baseEdge = H - padB;
+    let stepD = `M ${fCoords[0].x.toFixed(1)} ${fCoords[0].y.toFixed(1)}`;
+    for (let i = 1; i < fCoords.length; i++) {
+      stepD += ` L ${fCoords[i].x.toFixed(1)} ${fCoords[i - 1].y.toFixed(1)} L ${fCoords[i].x.toFixed(1)} ${fCoords[i].y.toFixed(1)}`;
+    }
+    const last = fCoords[fCoords.length - 1];
+    const extD = `${stepD} L ${rightEdge.toFixed(1)} ${last.y.toFixed(1)}`;
+    const areaD = `${extD} L ${rightEdge.toFixed(1)} ${baseEdge.toFixed(1)} L ${fCoords[0].x.toFixed(1)} ${baseEdge.toFixed(1)} Z`;
+    const polyD = fCoords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    frontierSvg = `
+      <path d="${areaD}" fill="rgba(56, 189, 248, 0.045)" />
+      <path d="${extD}" fill="none" stroke="rgba(56, 189, 248, 0.36)" stroke-width="1.5" stroke-dasharray="5,4" />
+      ${fCoords.length >= 2 ? `<path d="${polyD}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-opacity="0.88" />` : ''}
+    `;
+  } else if (frontierPts.length >= 2) {
     const polyD = frontierPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${sx(p.xVal).toFixed(1)} ${sy(p.yVal).toFixed(1)}`).join(' ');
     frontierSvg = `<path d="${polyD}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="6,4" stroke-opacity="0.75" />`;
   }
@@ -2408,7 +2671,7 @@ function renderParetoBody() {
 
   const nodes = placed.map(p => {
     const lp = labelPos[p.idx];
-    const xLbl = paretoX === 'ttft' ? `${p.xVal.toFixed(2)}s` : `${p.xVal.toFixed(1)} tok/s`;
+    const xLbl = fmtParetoXVal(xMode, p.xVal, false);
     return `<g class="pt-node" data-idx="${p.idx}" style="cursor:pointer;">
       ${p.isFrontier ? `<circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="${(p.rad + 4.5).toFixed(1)}" fill="none" stroke="${p.color}" stroke-width="1.3" stroke-opacity="0.5" stroke-dasharray="3,2" />` : ''}
       <circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="${p.rad.toFixed(1)}" fill="${p.color}" fill-opacity="0.30" stroke="${p.color}" stroke-width="2.2" />
@@ -2420,7 +2683,7 @@ function renderParetoBody() {
   }).join('');
 
   const legendItems = placed.map(p => {
-    const xLbl = paretoX === 'ttft' ? `${p.xVal.toFixed(2)}s` : `${p.xVal.toFixed(1)} ${xMeta.unit}`;
+    const xLbl = fmtParetoXVal(xMode, p.xVal, true);
     const fBadge = p.isFrontier ? '<span class="badge badge-frontier">Frontier</span>' : '';
     return `<div class="legend-card ${p.isFrontier ? 'frontier' : ''}" data-idx="${p.idx}">
       <div class="legend-left">
@@ -2434,19 +2697,20 @@ function renderParetoBody() {
     </div>`;
   }).join('');
 
+  const axisSuffix = useLog ? ' [log2 scale]' : '';
   return `
     <div class="panel">
       <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
         ${gridY}${xTicks}${frontierSvg}${nodes}
-        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xMeta.axis)}</text>
+        <text x="${(padL + W - padR) / 2}" y="${H - 10}" text-anchor="middle" fill="#8b95a9" font-size="11.5" font-family="monospace">${esc(xMeta.axis + axisSuffix)}</text>
       </svg>
       <div class="grid-2" style="margin-top:12px;gap:8px;">${legendItems}</div>
     </div>
-    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect weighted score, pillar scores, throughput metrics, and reasoning share.</div>
+    <div class="inspector interactive-only" id="paretoDetail">Click any model bubble above to inspect weighted score, case time, token counts, throughput metrics, and reasoning share.</div>
   `;
 }
 
-function renderPareto() {
+function renderPareto(forcedX) {
   const allRuns = DATA.runs || [];
   const hws = uniqueHardware();
   if (hwFilter !== 'all' && !hws.includes(hwFilter)) hwFilter = 'all';
@@ -2457,37 +2721,49 @@ function renderPareto() {
 
   const hasAllC1 = runs.length > 0 && runs.every(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
   const hasAnyC1 = runs.some(r => typeof (r.perf_summary || {}).c1_decode_tok_s === 'number');
-  if (paretoX === 'c1' && !hasAllC1) paretoX = 'eval';
+  const hasAnyCaseTime = allRuns.some(r => Number((r.overall || {}).total_case_s || 0) > 0);
+  const hasAnyCompTokens = allRuns.some(r => Number((r.overall || {}).total_completion_tokens || 0) > 0);
+  const hasAnyTotalTokens = allRuns.some(r => Number((r.overall || {}).total_tokens || 0) > 0 || Number((r.overall || {}).total_prompt_tokens || 0) > 0);
+
+  let xMode = forcedX || paretoX;
+  if (xMode === 'c1' && !hasAllC1) xMode = 'eval';
+  const xMeta = paretoXMeta(xMode);
 
   const hwOpts = ['all', ...hws].map(h => `<option value="${esc(h)}" ${hwFilter === h ? 'selected' : ''}>${h === 'all' ? 'All Hardware (Full-Stack)' : h}</option>`).join('');
   const mixedHw = hwFilter === 'all' && hws.length > 1;
   const yLabel = yMetricLabel(paretoY);
-  const hwBanner = mixedHw
-    ? `<div class="banner">Full-stack view across ${hws.length} hardware profiles. Throughput on the X-axis reflects model + engine + hardware combined; filter to one rig to isolate model speed.</div>`
+  const hwBanner = mixedHw && !xMeta.isTokens
+    ? `<div class="banner">Full-stack view across ${hws.length} hardware profiles. ${xMeta.isTime ? 'Case time reflects model verbosity + engine + hardware + runner concurrency combined' : 'Throughput on the X-axis reflects model + engine + hardware combined'}; filter to one rig to isolate stack behavior.</div>`
     : '';
+  const paretoDir = xMeta.minX ? 'Upper-left = Pareto optimal' : 'Upper-right = Pareto optimal';
 
   return `
     <div class="stage-head">
-      <h1 class="stage-title">Quality vs Speed Frontier${mixedHw ? ' (Full-Stack)' : ''}</h1>
-      <div class="stage-meta" id="stageMetaY">Y: ${esc(yLabel)} | Bubble size: reasoning token share</div>
+      <h1 class="stage-title">${esc(xMeta.title)}${mixedHw && !xMeta.isTokens ? ' (Full-Stack)' : ''}</h1>
+      <div class="stage-meta" id="stageMetaY">Y: ${esc(yLabel)} | Bubble size: reasoning token share | ${paretoDir}</div>
     </div>
     ${hwBanner}
     ${renderWeightControlsHtml('')}
     <div class="controls-row interactive-only">
       <div class="ctrl-group">
         <span class="ctrl-lbl">X:</span>
-        ${hasAnyC1 ? `<button class="btn ${paretoX === 'c1' ? 'active' : ''}" data-par-x="c1">c=1 tok/s</button>` : ''}
-        <button class="btn ${paretoX === 'eval' ? 'active' : ''}" data-par-x="eval">Eval tok/s</button>
-        ${CAPS.has_perf ? `<button class="btn ${paretoX === 'depth' ? 'active' : ''}" data-par-x="depth">Depth tok/s</button>
-        <button class="btn ${paretoX === 'c4' ? 'active' : ''}" data-par-x="c4">c=4 Agg</button>` : ''}
-        <button class="btn ${paretoX === 'ttft' ? 'active' : ''}" data-par-x="ttft">TTFT</button>
+        ${hasAnyCaseTime ? `<button class="btn ${xMode === 'case_time' ? 'active' : ''}" data-par-x="case_time">Case Time</button>
+        <button class="btn ${xMode === 'median_case' ? 'active' : ''}" data-par-x="median_case">Median Case</button>` : ''}
+        ${hasAnyCompTokens ? `<button class="btn ${xMode === 'comp_tokens' ? 'active' : ''}" data-par-x="comp_tokens">Comp Tokens</button>` : ''}
+        ${hasAnyTotalTokens ? `<button class="btn ${xMode === 'total_tokens' ? 'active' : ''}" data-par-x="total_tokens">Total Tokens</button>` : ''}
+        ${hasAnyC1 ? `<button class="btn ${xMode === 'c1' ? 'active' : ''}" data-par-x="c1">c=1 tok/s</button>` : ''}
+        <button class="btn ${xMode === 'eval' ? 'active' : ''}" data-par-x="eval">Eval tok/s</button>
+        ${CAPS.has_perf ? `<button class="btn ${xMode === 'depth' ? 'active' : ''}" data-par-x="depth">Depth tok/s</button>
+        <button class="btn ${xMode === 'c4' ? 'active' : ''}" data-par-x="c4">c=4 Agg</button>` : ''}
+        <button class="btn ${xMode === 'ttft' ? 'active' : ''}" data-par-x="ttft">TTFT</button>
       </div>
       <div class="ctrl-group">
+        ${xMeta.minX ? `<button class="btn ${paretoScale === 'log' ? 'active' : ''}" id="btnParetoScale">${paretoScale === 'log' ? 'Scale: Log2' : 'Scale: Linear'}</button>` : ''}
         ${canShared ? `<button class="btn ${scoreScope === 'shared' ? 'active' : ''}" id="btnParetoShared">${scoreScope === 'shared' ? 'Shared Only: ON' : 'Shared Only: OFF'}</button>` : ''}
         <select class="ctrl-select" id="paretoHwSel">${hwOpts}</select>
       </div>
     </div>
-    <div id="weightBodyMount">${renderParetoBody()}</div>
+    <div id="weightBodyMount">${renderParetoBody(forcedX)}</div>
   `;
 }
 
@@ -2775,6 +3051,7 @@ function showParetoDetail(idx) {
   const r = DATA.runs[idx];
   if (!r) return;
   const rv = runView(r);
+  const st = enabledTrackStats(rv);
   const pils = rv.pillars || {};
   const ps = r.perf_summary || {};
   const pLine = PILLAR_META
@@ -2782,10 +3059,16 @@ function showParetoDetail(idx) {
     .join(' | ');
   const wScore = weightedTrackScore(rv);
   const wScoreStr = typeof wScore === 'number' ? `${wScore.toFixed(1)}%` : 'n/a';
+  const caseTimeStr = st.totalCaseS > 0 ? fmtDuration(st.totalCaseS) : 'n/a';
+  const medCaseStr = typeof st.medianCaseS === 'number' ? `${st.medianCaseS.toFixed(1)}s` : 'n/a';
+  const compStr = st.totalComp > 0 ? fmtTokens(st.totalComp) : 'n/a';
+  const totStr = st.totalTokens > 0 ? fmtTokens(st.totalTokens) : 'n/a';
+  const tpcStr = typeof st.tokensPerPassedCheck === 'number' ? `${Math.round(st.tokensPerPassedCheck).toLocaleString()} comp tok/check` : 'n/a';
   el.textContent =
     `${r.label} (${r.hardware_profile}, ${r.engine} / ${r.quant})\n` +
     `${activeScoreTitle()}: ${wScoreStr} | 4-Pillar: ${rv.composites.four_pillar_pct ?? 'n/a'}% | Text/Code (3P): ${rv.composites.text_code_pct ?? 'n/a'}% | ${pLine}\n` +
-    `Perf c=1: ${ps.c1_decode_tok_s ?? 'n/a'} tok/s | Eval Load: ${Number(r.overall.median_decode_tok_s || 0).toFixed(1)} tok/s | Reasoning: ${(Number(r.overall.reasoning_token_ratio || 0) * 100).toFixed(1)}%`;
+    `Case Time: ${caseTimeStr} cumulative (${medCaseStr} median) | Tokens: ${compStr} completion (${st.reasoningPct.toFixed(1)}% reasoning), ${totStr} total | ${tpcStr}\n` +
+    `Perf c=1: ${ps.c1_decode_tok_s ?? 'n/a'} tok/s | Eval Load: ${Number(r.overall.median_decode_tok_s || 0).toFixed(1)} tok/s`;
 }
 
 function bindSwimEvents() {
@@ -2851,10 +3134,18 @@ function updateTabVisibility() {
   });
 }
 
+const PARETO_CARD_X = {
+  case_time: 'case_time',
+  comp_tokens: 'comp_tokens',
+  total_tokens: 'total_tokens',
+};
+
 function render() {
   stopSwim();
   updateTabVisibility();
-  const effectiveTab = activeView === 'memory_speed' ? 'memory' : activeView;
+  const effectiveTab = activeView === 'memory_speed'
+    ? 'memory'
+    : (PARETO_CARD_X[activeView] ? 'pareto' : activeView);
   document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === effectiveTab));
   document.querySelectorAll('#aspectTabs button').forEach(b => b.classList.toggle('active', b.dataset.aspect === activeAspect));
 
@@ -2923,25 +3214,30 @@ function render() {
     const bSh = document.getElementById('btnPilShared');
     if (bAll) bAll.onclick = () => { scoreScope = 'all'; render(); };
     if (bSh) bSh.onclick = () => { scoreScope = 'shared'; render(); };
-  } else if (activeView === 'pareto') {
+  } else if (activeView === 'pareto' || PARETO_CARD_X[activeView]) {
+    const forcedX = PARETO_CARD_X[activeView] || null;
     const bindParetoNodes = () => {
       stage.querySelectorAll('.pt-node, .legend-card').forEach(node => {
         node.onclick = () => showParetoDetail(Number(node.dataset.idx));
       });
     };
-    stage.innerHTML = renderPareto();
+    stage.innerHTML = renderPareto(forcedX);
     const hwSel = document.getElementById('paretoHwSel');
     if (hwSel) hwSel.onchange = e => { hwFilter = e.target.value; render(); };
     stage.querySelectorAll('[data-par-x]').forEach(btn => {
-      btn.onclick = () => { paretoX = btn.dataset.parX; render(); };
+      btn.onclick = () => { activeView = 'pareto'; paretoX = btn.dataset.parX; render(); };
     });
+    const bPSc = document.getElementById('btnParetoScale');
+    if (bPSc) bPSc.onclick = () => { paretoScale = paretoScale === 'log' ? 'linear' : 'log'; render(); };
     const bPS = document.getElementById('btnParetoShared');
     if (bPS) bPS.onclick = () => { scoreScope = scoreScope === 'shared' ? 'all' : 'shared'; render(); };
     bindWeightEvents(() => {
       const mount = document.getElementById('weightBodyMount');
-      if (mount) mount.innerHTML = renderParetoBody();
+      if (mount) mount.innerHTML = renderParetoBody(forcedX);
+      const xMeta = paretoXMeta(forcedX || paretoX);
+      const paretoDir = xMeta.minX ? 'Upper-left = Pareto optimal' : 'Upper-right = Pareto optimal';
       const metaEl = document.getElementById('stageMetaY');
-      if (metaEl) metaEl.textContent = `Y: ${yMetricLabel(paretoY)} | Bubble size: reasoning token share`;
+      if (metaEl) metaEl.textContent = `Y: ${yMetricLabel(paretoY)} | Bubble size: reasoning token share | ${paretoDir}`;
       bindParetoNodes();
     });
     bindParetoNodes();
