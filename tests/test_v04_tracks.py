@@ -191,6 +191,10 @@ def test_oolong_grading_and_run(tmp_path: Path) -> None:
 def test_gui_grounding_and_chartqapro_graders(tmp_path: Path) -> None:
     ok, x, y = extract_click_xy('{"x": 500, "y": 250}')
     assert ok and x == 500.0 and y == 250.0
+    ok_p2d, px, py = extract_click_xy('{"point_2d": [748, 316], "label": "filter"}')
+    assert ok_p2d and px == 748.0 and py == 316.0
+    ok_p2d_prose, px2, py2 = extract_click_xy('Target is at {"point_2d": [120.5, 440], "label": "save"}.')
+    assert ok_p2d_prose and px2 == 120.5 and py2 == 440.0
     assert point_in_bbox(500.0, 250.0, [900.0, 200.0, 1000.0, 300.0], [1920, 1080], coord_space="norm1000")
     assert not point_in_bbox(100.0, 100.0, [900.0, 200.0, 1000.0, 300.0], [1920, 1080], coord_space="norm1000")
 

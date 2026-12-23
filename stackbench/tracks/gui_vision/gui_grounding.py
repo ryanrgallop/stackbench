@@ -244,11 +244,27 @@ def extract_click_xy(text: str) -> tuple[bool, float, float]:
                 x, y = obj.get("x"), obj.get("y")
                 if isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) and not isinstance(y, bool):
                     return True, float(x), float(y)
+                pt = obj.get("point_2d") if "point_2d" in obj else obj.get("point")
+                if (
+                    isinstance(pt, list)
+                    and len(pt) == 2
+                    and isinstance(pt[0], (int, float))
+                    and isinstance(pt[1], (int, float))
+                    and not isinstance(pt[0], bool)
+                    and not isinstance(pt[1], bool)
+                ):
+                    return True, float(pt[0]), float(pt[1])
         except json.JSONDecodeError:
             pass
     m_obj = re.search(r'"x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)', s)
     if m_obj:
         return True, float(m_obj.group(1)), float(m_obj.group(2))
+    m_pt = re.search(
+        r'"(?:point_2d|point)"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]',
+        s,
+    )
+    if m_pt:
+        return True, float(m_pt.group(1)), float(m_pt.group(2))
     m_call = re.search(r"(?:click|point)\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)", s, re.IGNORECASE)
     if m_call:
         return True, float(m_call.group(1)), float(m_call.group(2))
