@@ -227,6 +227,8 @@ def run_benchmark(
         job_extra.setdefault("run_dir", str(out_dir))
         job_extra.setdefault("transcripts_dir", str(out_dir / "transcripts"))
         job_extra.setdefault("workers", max(1, int(workers)))
+        if llm_concurrency is not None:
+            job_extra.setdefault("llm_concurrency", max(0, int(llm_concurrency)))
         if metadata.context_window > 0:
             job_extra.setdefault("context_window", metadata.context_window)
         ctx = RunContext(
@@ -271,11 +273,11 @@ def run_benchmark(
                 fh.flush()
         return result
 
-    # Only perf (and >=200k legacy longctx/ruler sweeps) must run strictly alone.
+    # Perf, >=200k legacy sweeps, and anchor (which already fans out across workers internally) run outside the outer pool.
     sequential_jobs = [
         j
         for j in jobs
-        if j.case.track == "perf"
+        if j.case.track in {"perf", "anchor"}
         or (j.case.track in {"longctx", "ruler"} and int(getattr(j.case, "target_tokens", 0)) >= 200_000)
     ]
     seq_keys = {j.key for j in sequential_jobs}

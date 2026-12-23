@@ -858,7 +858,11 @@ class AiderPolyglotAnchorCase:
         passed_t2 = 0
 
         tx_lock = threading.Lock()
-        max_workers = max(1, min(int(ctx.extra.get("workers") or 1), len(exercises)))
+        req_workers = max(1, int(ctx.extra.get("workers") or 1))
+        llm_cap = int(ctx.extra.get("llm_concurrency") or 0)
+        if llm_cap > 0:
+            req_workers = min(req_workers, llm_cap)
+        max_workers = max(1, min(req_workers, len(exercises)))
         sandbox_mode = str(ctx.extra.get("sandbox", "auto"))
         ex_budget = resolve_track_budget(self.track, ctx.extra)
 
